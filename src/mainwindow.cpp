@@ -3029,12 +3029,6 @@ void MainWindow::setupGasTopBar()
     };
     keepShortcuts(menuBar()->actions());
     menuBar()->hide();
-    for (QDockWidget *dock : {static_cast<QDockWidget *>(m_playlistDock),
-                              static_cast<QDockWidget *>(m_filesDock),
-                              static_cast<QDockWidget *>(m_filtersDock),
-                              m_propertiesDock,
-                              static_cast<QDockWidget *>(m_timelineDock)})
-        dock->setTitleBarWidget(new QWidget(dock));
 
     ui->menuSettings->addAction(ui->actionKeyboardShortcuts);
     ui->menuSettings->addAction(tr("Discord Activity..."), this, [this]() {
@@ -3886,7 +3880,7 @@ void MainWindow::showEvent(QShowEvent *event)
 
 #ifndef SHOTCUT_NOUPGRADE
     if (!Settings.noUpgrade() && !qApp->property("noupgrade").toBool())
-        QTimer::singleShot(0, this, SLOT(showUpgradePrompt()));
+        {} // GAS NGEDIT tidak menawarkan pembaruan aplikasi asal
 #endif
 
 #ifdef Q_OS_WIN
@@ -7376,5 +7370,6 @@ void MainWindow::on_actionLeaveSafeMode_triggered()
 }
 
 #include "commands/timelinecommands.h"
+#include "commands/undohelper.h"
 #include "gasfeatures.inc"
 #include "gaspanels.inc"

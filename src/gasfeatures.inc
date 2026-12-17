@@ -1,5 +1,51 @@
 // Fitur tambahan GAS NGEDIT (disertakan dari mainwindow.cpp).
 
+// Ganti klip (atau tambah di akhir bila clip < 0) dengan potongan; satu langkah undo utuh.
+class GasCutCommand : public QUndoCommand
+{
+public:
+    GasCutCommand(MultitrackModel &model, int track, int clip, int position, const QString &xml)
+        : QUndoCommand(QCoreApplication::translate("MainWindow", "Cut Silence"))
+        , m_model(model)
+        , m_track(track)
+        , m_clip(clip)
+        , m_position(position)
+        , m_xml(xml)
+    {}
+    void redo() override
+    {
+        m_helper.reset(new UndoHelper(m_model));
+        m_helper->setHints(UndoHelper::RestoreTracks);
+        m_helper->recordBeforeState();
+        Mlt::Producer producer(MLT.profile(), "xml-string", m_xml.toUtf8().constData());
+        if (producer.is_valid() && producer.type() == mlt_service_playlist_type) {
+            int position = m_position;
+            if (m_clip >= 0) {
+                m_model.removeClip(m_track, m_clip, false);
+            } else {
+                std::unique_ptr<Mlt::Producer> track(
+                    m_model.tractor()->track(m_model.trackList()[m_track].mlt_index));
+                position = m_model.rowCount(m_model.index(m_track)) ? track->get_playtime() : 0;
+            }
+            Mlt::Playlist playlist(producer);
+            for (int i = playlist.count() - 1; i >= 0; --i) {
+                std::unique_ptr<Mlt::ClipInfo> info(playlist.clip_info(i));
+                Mlt::Producer piece(info->producer);
+                piece.set_in_and_out(info->frame_in, info->frame_out);
+                m_model.insertClip(m_track, piece, position, false, false, i == 0);
+            }
+        }
+        m_helper->recordAfterState();
+    }
+    void undo() override { m_helper->undoChanges(); }
+
+private:
+    MultitrackModel &m_model;
+    int m_track, m_clip, m_position;
+    QString m_xml;
+    std::unique_ptr<UndoHelper> m_helper;
+};
+
 // Cari bagian bisu pada rentang frame [in, out] lalu kirim XML potongan yang bersuara.
 void MainWindow::findSilence(Mlt::Producer source,
                              int in,
@@ -85,7 +131,7 @@ void MainWindow::autoCutSilence()
     findSilence(source, 0, source.get_length() - 1, [this](const QString &xml) {
         if (m_timelineDock->model()->trackList().isEmpty())
             m_timelineDock->addVideoTrack();
-        undoStack()->push(new Timeline::AppendCommand(*m_timelineDock->model(), 0, xml));
+        undoStack()->push(new GasCutCommand(*m_timelineDock->model(), 0, -1, 0, xml));
         m_timelineDock->show();
     });
 }
@@ -93,11 +139,14 @@ void MainWindow::autoCutSilence()
 // Klik kanan klip: ganti klip itu dengan potongan yang bersuara (sekali undo).
 void MainWindow::cutSilenceInSelection()
 {
+    // Pakai klip terpilih; bila tidak ada, klip di bawah garis putar.
     const auto selected = m_timelineDock->selection();
-    if (selected.isEmpty())
+    const int track = selected.isEmpty() ? m_timelineDock->currentTrack() : selected.first().y();
+    if (track < 0 || track >= m_timelineDock->model()->trackList().size())
         return;
-    const int clip = selected.first().x();
-    const int track = selected.first().y();
+    const int clip = selected.isEmpty() ? m_timelineDock->model()->clipIndex(track,
+                                                                             m_timelineDock->position())
+                                        : selected.first().x();
     auto info = m_timelineDock->model()->getClipInfo(track, clip);
     const QString service = info && info->producer
                                 ? QString::fromLatin1(info->producer->get("mlt_service"))
@@ -119,13 +168,7 @@ void MainWindow::cutSilenceInSelection()
             return;
         m_timelineDock->setSelection();
         auto model = m_timelineDock->model();
-        auto markers = m_timelineDock->gasMarkers();
-        undoStack()->beginMacro(tr("Cut Silence"));
-        undoStack()->push(
-            new Timeline::RemoveCommand(*model, *markers, track, clip, false, false));
-        undoStack()->push(new Timeline::InsertCommand(
-            *model, *markers, track, position, xml, false, false, false));
-        undoStack()->endMacro();
+        undoStack()->push(new GasCutCommand(*model, track, clip, position, xml));
     });
 }
 
@@ -136,6 +179,11 @@ void MainWindow::addTransform()
     if (pending)
         return;
     pending = true;
+    // Ukuran/rotasi hanya untuk video: bila trek aktif audio, pindah ke trek video pertama.
+    const auto &tracks = m_timelineDock->model()->trackList();
+    const int current = m_timelineDock->currentTrack();
+    if (current >= 0 && current < tracks.size() && tracks[current].type == AudioTrackType)
+        m_timelineDock->setCurrentTrack(0);
     m_timelineDock->selectClipUnderPlayhead();
     m_filtersDock->show();
     m_filtersDock->raise();
