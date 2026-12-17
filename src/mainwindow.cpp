@@ -116,6 +116,24 @@
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QTimer>
+#include <functional>
+#include <QHBoxLayout>
+#include <QSlider>
+#include <QSpinBox>
+#include <QFormLayout>
+#include <QTabWidget>
+#include <memory>
+#include <QSettings>
+#include <QDateTime>
+#include <QInputDialog>
+#include <QRegularExpression>
+#include <QtEndian>
+#include <QJsonObject>
+#include <QLocalSocket>
+#include <QVBoxLayout>
+#include <QPushButton>
+#include <QLabel>
+#include <QListWidget>
 #include <QVersionNumber>
 #include <QWhatsThis>
 #include <QtConcurrent/QtConcurrentRun>
@@ -1596,6 +1614,9 @@ void MainWindow::setupSettingsMenu()
     a = new QAction(QLocale::languageToString(QLocale::Galician), m_languagesGroup);
     a->setCheckable(true);
     a->setData("gl");
+    a = new QAction("Bahasa Indonesia", m_languagesGroup);
+    a->setCheckable(true);
+    a->setData("id");
     a = new QAction(QLocale::languageToString(QLocale::German), m_languagesGroup);
     a->setCheckable(true);
     a->setData("de");
@@ -1674,6 +1695,12 @@ void MainWindow::setupSettingsMenu()
     a->setCheckable(true);
     a->setData("uk");
     ui->menuLanguage->addActions(m_languagesGroup->actions());
+    for (const QString &code : {QStringLiteral("en_US"), QStringLiteral("id")}) {
+        for (auto action : m_languagesGroup->actions()) {
+            if (action->data().toString() == code)
+                ui->menuLanguage->insertAction(ui->menuLanguage->actions().constFirst(), action);
+        }
+    }
     const QString locale = Settings.language();
     foreach (QAction *action, m_languagesGroup->actions()) {
         if (action->data().toString().startsWith(locale)) {
@@ -2904,11 +2931,168 @@ void MainWindow::readWindowSettings()
         QTimer::singleShot(0, this, [this]() { applyGasLayout(); });
     }
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
-    if (auto button = ui->mainToolBar->widgetForAction(ui->actionEncode))
-        button->setStyleSheet(QStringLiteral(
-            "QToolButton { background: #9966cc; color: #ffffff; padding: 4px 14px; }"
-            "QToolButton:hover { background: #ab7fd6; }"));
+    setupGasTopBar();
     LOG_DEBUG() << "end";
+}
+
+// Bilah atas: Menu, Media, Teks, Filter, Subtitel ... Pintasan, Bahasa, Ekspor.
+void MainWindow::setupGasTopBar()
+{
+    ui->mainToolBar->hide();
+    auto bar = new QToolBar(this);
+    bar->setObjectName("gasTopBar");
+    bar->setMovable(false);
+    bar->setIconSize(QSize(20, 20));
+    bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    addToolBar(Qt::TopToolBarArea, bar);
+
+    auto dropDown = [bar](const QString &text, QMenu *menu) {
+        auto button = new QToolButton(bar);
+        button->setText(text);
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        bar->addWidget(button);
+    };
+    // Fitur yang dibuang: cukup disembunyikan (pintasannya ikut nonaktif).
+    // Sebagian menu dihapus Shotcut di platform tertentu, jadi dicari lewat nama.
+    QList<QAction *> removed{ui->actionHistory,
+                             ui->actionNotes,
+                             ui->actionPreview360,
+                             ui->actionAudioVideoDevice};
+    for (auto name : {"menuLayout", "menuExternal"}) {
+        if (auto menu = findChild<QMenu *>(name))
+            removed << menu->menuAction();
+    }
+    if (m_coproducerDock) {
+        removed << m_coproducerDock->toggleViewAction();
+        m_coproducerDock->hide();
+    }
+    for (auto action : removed)
+        action->setVisible(false);
+    for (auto dock : findChildren<QDockWidget *>()) {
+        if (removed.contains(dock->toggleViewAction()))
+            dock->hide();
+    }
+
+    // Alat teknis dikumpulkan di menu "Lanjutan".
+    auto advanced = new QMenu(tr("Advanced"), this);
+    QList<QAction *> technical{ui->actionOpenXML, ui->actionApplicationLog, ui->actionJobs};
+    for (auto name : {"menuGpuAdapter", "menuDrawingMethod"}) {
+        if (auto menu = findChild<QMenu *>(name))
+            technical << menu->menuAction();
+    }
+    for (auto action : technical) {
+        for (auto menu : {ui->menuFile, ui->menuView, ui->menuSettings})
+            menu->removeAction(action);
+        advanced->addAction(action);
+    }
+    menuBar()->insertMenu(ui->menuHelp->menuAction(), advanced);
+
+    auto main = new QMenu(this);
+    for (auto action : menuBar()->actions())
+        main->addAction(action);
+    auto panel = [this, bar](const QIcon &icon, const QString &text, QDockWidget *dock) {
+        bar->addAction(icon, text, this, [dock]() {
+            dock->show();
+            dock->raise();
+        });
+    };
+    panel(ui->actionPlaylist->icon(), tr("Media"), m_playlistDock);
+    for (auto action : ui->menuNew->actions()) {
+        if (action->objectName() == "text")
+            bar->addAction(ui->actionOpenOther2->icon(), tr("Text"), action, &QAction::trigger);
+    }
+    panel(ui->actionFilters->icon(), tr("Effects"), m_filtersDock);
+    panel(ui->actionPlaylist->icon(), tr("Subtitles"), m_subtitlesDock);
+
+    auto spacer = new QWidget(bar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(spacer);
+    main->addSeparator();
+    main->addAction(tr("Transform"), this, &MainWindow::addTransform);
+    main->addAction(tr("Cut Silence"), this, &MainWindow::autoCutSilence);
+    main->addMenu(ui->menuProfile)->setText(tr("Ratio"));
+    main->addAction(ui->actionKeyboardShortcuts);
+    main->addMenu(ui->menuLanguage);
+    dropDown(tr("Menu"), main);
+    panel(ui->actionEncode->icon(), tr("Export"), m_encodeDock);
+    bar->widgetForAction(bar->actions().constLast())
+        ->setStyleSheet("QToolButton { background: #7e4fb3; color: #ffffff; padding: 4px 16px; }"
+                        "QToolButton:hover { background: #9966cc; }");
+    // Menubar disembunyikan; aksinya didaftarkan ke jendela agar pintasan tetap jalan.
+    std::function<void(const QList<QAction *> &)> keepShortcuts = [&](const QList<QAction *> &list) {
+        for (auto action : list) {
+            addAction(action);
+            if (action->menu())
+                keepShortcuts(action->menu()->actions());
+        }
+    };
+    keepShortcuts(menuBar()->actions());
+    menuBar()->hide();
+    for (QDockWidget *dock : {static_cast<QDockWidget *>(m_playlistDock),
+                              static_cast<QDockWidget *>(m_filesDock),
+                              static_cast<QDockWidget *>(m_filtersDock),
+                              m_propertiesDock,
+                              static_cast<QDockWidget *>(m_timelineDock)})
+        dock->setTitleBarWidget(new QWidget(dock));
+
+    ui->menuSettings->addAction(ui->actionKeyboardShortcuts);
+    ui->menuSettings->addAction(tr("Discord Activity..."), this, [this]() {
+        bool ok = false;
+        const auto id = QInputDialog::getText(this,
+                                              "Discord",
+                                              "Application ID",
+                                              QLineEdit::Normal,
+                                              QSettings().value("discord/clientId").toString(),
+                                              &ok);
+        if (ok)
+            QSettings().setValue("discord/clientId", id.trimmed());
+    });
+    startDiscord();
+    setupGasPanels();
+
+    if (qApp->arguments().size() < 2)
+        QTimer::singleShot(500, this, &MainWindow::showStartScreen);
+}
+
+// Layar awal: proyek baru, buka berkas, atau lanjutkan yang terakhir.
+void MainWindow::showStartScreen()
+{
+    if (MLT.producer() || QApplication::activeModalWidget())
+        return;
+    auto dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(qApp->applicationName());
+    dialog->resize(520, 420);
+    auto layout = new QVBoxLayout(dialog);
+    auto create = new QPushButton(tr("New Project"), dialog);
+    create->setMinimumHeight(64);
+    create->setStyleSheet("QPushButton { background: #7e4fb3; color: #ffffff; font-size: 18px; }"
+                          "QPushButton:hover { background: #9966cc; }");
+    connect(create, &QPushButton::clicked, dialog, &QDialog::accept);
+    layout->addWidget(create);
+    auto openButton = new QPushButton(tr("Open File"), dialog);
+    connect(openButton, &QPushButton::clicked, this, [this, dialog]() {
+        dialog->accept();
+        ui->actionOpen->trigger();
+    });
+    layout->addWidget(openButton);
+    layout->addWidget(new QLabel(tr("Recent Projects"), dialog));
+    auto list = new QListWidget(dialog);
+    for (const auto &path : Settings.recent()) {
+        if (!QFileInfo::exists(path))
+            continue;
+        auto item = new QListWidgetItem(QFileInfo(path).fileName(), list);
+        item->setData(Qt::UserRole, path);
+        item->setToolTip(path);
+    }
+    connect(list, &QListWidget::itemActivated, this, [this, dialog](QListWidgetItem *item) {
+        const auto path = item->data(Qt::UserRole).toString();
+        dialog->accept();
+        open(path);
+    });
+    layout->addWidget(list);
+    dialog->open();
 }
 
 void MainWindow::setupActions()
@@ -4409,7 +4593,7 @@ void MainWindow::changeTheme(const QString &theme)
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 #endif
         QApplication::setStyle(kStyleFusion);
-        const QColor window("#0d0b10"), base("#070609"), text("#ece8f3"), accent("#9966cc");
+        const QColor window("#121215"), base("#08080a"), text("#ececf1"), accent("#9966cc");
         QPalette p;
         for (auto r : {QPalette::Window, QPalette::Button})
             p.setColor(r, window);
@@ -4417,8 +4601,8 @@ void MainWindow::changeTheme(const QString &theme)
                        QPalette::ToolTipText})
             p.setColor(r, text);
         p.setColor(QPalette::Base, base);
-        p.setColor(QPalette::AlternateBase, QColor("#17141d"));
-        p.setColor(QPalette::ToolTipBase, QColor("#241f2e"));
+        p.setColor(QPalette::AlternateBase, QColor("#18181c"));
+        p.setColor(QPalette::ToolTipBase, QColor("#1e1e23"));
         p.setColor(QPalette::Highlight, accent);
         p.setColor(QPalette::HighlightedText, QColor("#ffffff"));
         p.setColor(QPalette::Link, accent);
@@ -4427,20 +4611,21 @@ void MainWindow::changeTheme(const QString &theme)
             p.setColor(QPalette::Disabled, r, QColor("#5d606a"));
         QApplication::setPalette(p);
         qApp->setStyleSheet(QStringLiteral(
-            "QMainWindow::separator { background: #2a2436; width: 4px; height: 4px; }"
-            "QDialog, QMessageBox { background: #0d0b10; }"
-            "QPushButton { background: #241f2e; border: 0; border-radius: 6px; padding: 6px 16px; }"
-            "QPushButton:hover { background: #372f47; }"
-            "QPushButton:default { background: #9966cc; color: #ffffff; }"
-            "QMenu { background: #17141d; border: 1px solid #241f2e; padding: 4px; }"
+            "QMainWindow::separator { background: #000000; width: 6px; height: 6px; }"
+            "QDialog, QMessageBox { background: #121215; }"
+            "QPushButton { background: #1e1e23; border: 0; border-radius: 6px; padding: 6px 16px; }"
+            "QPushButton:hover { background: #2d2140; }"
+            "QPushButton:default { background: #7e4fb3; color: #ffffff; }"
+            "QMenu { background: #18181c; border: 1px solid #1e1e23; padding: 4px; }"
             "QMenu::item { padding: 6px 24px; border-radius: 4px; }"
             "QMenu::item:selected { background: #9966cc; color: #ffffff; }"
-            "QLineEdit, QPlainTextEdit, QTextEdit { background: #070609; border: 1px solid #241f2e;"
+            "QLineEdit, QPlainTextEdit, QTextEdit { background: #08080a; border: 1px solid #1e1e23;"
             " border-radius: 6px; padding: 3px; }"
-            "QDockWidget::title { background: #0d0b10; padding: 6px; }"
+            "QDockWidget::title { background: #18181c; padding: 9px;"
+            " border-top-left-radius: 8px; border-top-right-radius: 8px; }"
             "QToolBar { border: 0; padding: 4px; spacing: 6px; }"
             "QToolButton { border-radius: 6px; padding: 4px; }"
-            "QToolButton:hover { background: #241f2e; }"
+            "QToolButton:hover { background: #1e1e23; }"
             "QTabBar::tab { background: transparent; color: #9a9da8; padding: 6px 12px; }"
             "QTabBar::tab:selected { color: #9966cc; border-bottom: 2px solid #9966cc; }"));
         QIcon::setThemeName(kThemeDark);
@@ -7189,3 +7374,7 @@ void MainWindow::on_actionLeaveSafeMode_triggered()
         QApplication::closeAllWindows();
     }
 }
+
+#include "commands/timelinecommands.h"
+#include "gasfeatures.inc"
+#include "gaspanels.inc"

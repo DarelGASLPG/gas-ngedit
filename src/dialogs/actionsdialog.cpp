@@ -26,6 +26,8 @@
 #include <QKeyEvent>
 #include <QKeySequenceEdit>
 #include <QLineEdit>
+#include "actions.h"
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QStyledItemDelegate>
@@ -324,6 +326,28 @@ ActionsDialog::ActionsDialog(QWidget *parent)
     QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Close);
     buttonBox->button(QDialogButtonBox::Close)->setAutoDefault(false);
     connect(buttonBox, SIGNAL(rejected()), this, SLOT(reject()));
+    auto resetAll = buttonBox->addButton(tr("Reset All"), QDialogButtonBox::ResetRole);
+    resetAll->setAutoDefault(false);
+    connect(resetAll, &QPushButton::clicked, this, [this]() {
+        if (QMessageBox::question(this, windowTitle(), tr("Reset all shortcuts to default?"))
+            != QMessageBox::Yes)
+            return;
+        auto &actions = ShotcutActions::singleton();
+        for (const auto &key : actions.keys()) {
+            auto action = actions[key];
+            if (!action || action->property(ShotcutActions::hardKeyProperty).isValid())
+                continue;
+            QList<QKeySequence> defaults;
+            for (auto name : {ShotcutActions::defaultKey1Property,
+                              ShotcutActions::defaultKey2Property}) {
+                const auto value = action->property(name);
+                if (value.isValid())
+                    defaults << QKeySequence::fromString(value.toString());
+            }
+            if (action->shortcuts() != defaults)
+                actions.overrideShortcuts(key, defaults);
+        }
+    });
     hlayout->addWidget(buttonBox);
 
     vlayout->addLayout(hlayout);

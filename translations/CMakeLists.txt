@@ -25,6 +25,7 @@ set(LANGUAGES
     gl
     he_IL
     hu
+    id
     it
     ko
     ja

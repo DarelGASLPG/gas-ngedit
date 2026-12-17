@@ -174,7 +174,7 @@ void ShotcutSettings::log()
 
 QString ShotcutSettings::language() const
 {
-    QString language = settings.value("language", QLocale().name()).toString();
+    QString language = settings.value("language", "id").toString();
     if (language == "en")
         language = "en_US";
     return language;
@@ -912,7 +912,7 @@ void ShotcutSettings::setPlayerZoom(float f)
 
 int ShotcutSettings::playerPreviewScale() const
 {
-    return settings.value("player/previewScale", 540).toInt();
+    return settings.value("player/previewScale", 0).toInt();
 }
 
 void ShotcutSettings::setPlayerPreviewScale(int i)
@@ -923,7 +923,7 @@ void ShotcutSettings::setPlayerPreviewScale(int i)
 bool ShotcutSettings::playerPreviewHardwareDecoder() const
 {
     return settings
-        .value(isVulkan() ? kPreviewHardwareDecoderVulkanKey : kPreviewHardwareDecoderKey, true)
+        .value(isVulkan() ? kPreviewHardwareDecoderVulkanKey : kPreviewHardwareDecoderKey, false)
         .toBool();
 }
 
@@ -1184,7 +1184,7 @@ void ShotcutSettings::setTimelineSyncZoomKeyframes(bool b)
 
 bool ShotcutSettings::timelineRipple() const
 {
-    return settings.value("timeline/ripple", false).toBool();
+    return settings.value("timeline/ripple", true).toBool();
 }
 
 void ShotcutSettings::setTimelineRipple(bool b)

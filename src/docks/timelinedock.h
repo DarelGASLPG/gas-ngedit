@@ -56,6 +56,8 @@ public:
     enum TrimLocation { TrimInPoint, TrimOutPoint };
 
     MultitrackModel *model() { return &m_model; }
+    int gasTrackFor(int trackIndex, int position, const QString &xmlOrUrls);
+    MarkersModel *gasMarkers() { return &m_markersModel; }
     MarkersModel *markersModel() { return &m_markersModel; }
     SubtitlesModel *subtitlesModel() { return &m_subtitlesModel; }
     SubtitlesSelectionModel *subtitlesSelectionModel() { return &m_subtitlesSelectionModel; }

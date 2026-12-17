@@ -209,7 +209,7 @@ public:
         setOrganizationName("GasNgedit");
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
         setOrganizationDomain("shotcut.org");
-        setDesktopFileName("org.shotcut.GAS NGEDIT");
+        setDesktopFileName("org.gasngedit.GasNgedit");
 #else
         setOrganizationDomain("meltytech.com");
 #endif
@@ -569,7 +569,7 @@ int main(int argc, char **argv)
     ::qputenv(kWatchdogEnvVar, "1");
 #endif
     if (::qEnvironmentVariableIsSet(kWatchdogEnvVar)) {
-        QSplashScreen splash(QPixmap(":/icons/gasngedit-logo-320x320.png"));
+        QSplashScreen splash(QPixmap(":/icons/shotcut-logo-320x320.png"));
 
         // Log some basic info.
         LOG_INFO() << "Starting GAS NGEDIT version" << SHOTCUT_VERSION;

@@ -69,6 +69,8 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
+    void cutSilenceInSelection();
+    void addTransform();
     enum LayoutMode { Custom = 0, Logging, Editing, Effects, Color, Audio, PlayerOnly };
 
     static MainWindow &singleton();
@@ -183,6 +185,19 @@ private:
     void resetVideoModeMenu();
     void resetDockCorners();
     void applyGasLayout();
+    void setupGasTopBar();
+    void showStartScreen();
+    void autoCutSilence();
+    void setupGasPanels();
+    std::unique_ptr<Mlt::Producer> gasClip();
+    void gasFilter(const char *tag,
+                   const char *service,
+                   const QList<QPair<QByteArray, QString>> &values);
+    void findSilence(Mlt::Producer source,
+                     int in,
+                     int out,
+                     std::function<void(const QString &)> done);
+    void startDiscord();
     void showIncompatibleProjectMessage(const QString &shotcutVersion);
     void restartAfterChangeTheme();
     void backup();

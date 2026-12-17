@@ -308,6 +308,8 @@ TimelineDock::TimelineDock(QWidget *parent)
     Actions.loadFromMenu(m_mainMenu);
 
     m_clipMenu = new QMenu(tr("Timeline Clip"), this);
+    m_clipMenu->addAction(tr("Cut Silence"), this, []() { MAIN.cutSilenceInSelection(); });
+    m_clipMenu->addSeparator();
     m_clipMenu->addAction(Actions["timelineCutAction"]);
     m_clipMenu->addAction(Actions["timelineCopyAction"]);
     m_clipMenu->addAction(Actions["timelineDeleteAction"]);
@@ -3764,8 +3766,41 @@ void TimelineDock::initLoad()
     load(false);
 }
 
+// Audio selalu ke trek audio; video yang dijatuhkan di atas klip mendapat layer baru.
+int TimelineDock::gasTrackFor(int trackIndex, int position, const QString &xmlOrUrls)
+{
+    static const QRegularExpression audioFile("\\.(mp3|wav|m4a|aac|flac|ogg|opus|wma)\\b",
+                                              QRegularExpression::CaseInsensitiveOption);
+    const bool audio = audioFile.match(xmlOrUrls).hasMatch();
+    auto &tracks = m_model.trackList();
+    if (trackIndex < 0 || trackIndex >= tracks.size())
+        return trackIndex;
+    if (audio) {
+        if (tracks[trackIndex].type == AudioTrackType)
+            return trackIndex;
+        for (int i = 0; i < tracks.size(); ++i) {
+            if (tracks[i].type == AudioTrackType)
+                return i;
+        }
+        addAudioTrack();
+        return m_model.trackList().size() - 1;
+    }
+    if (tracks[trackIndex].type == AudioTrackType)
+        trackIndex = 0;
+    const int clip = m_model.clipIndex(trackIndex, position);
+    auto info = m_model.getClipInfo(trackIndex, clip);
+    if (info && info->producer && !info->producer->is_blank() && position >= info->start
+        && position < info->start + info->frame_count) {
+        addVideoTrack();
+        return 0;
+    }
+    return trackIndex;
+}
+
 void TimelineDock::handleDrop(int trackIndex, int position, QString xmlOrUrls)
 {
+    trackIndex = gasTrackFor(trackIndex, position, xmlOrUrls);
+    setCurrentTrack(trackIndex);
     if (xmlOrUrls.startsWith(kFileUrlProtocol)) {
         QList<QUrl> urls;
         auto strings = xmlOrUrls.split(kFilesUrlDelimiter);

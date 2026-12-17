@@ -1,0 +1,196 @@
+// Fitur tambahan GAS NGEDIT (disertakan dari mainwindow.cpp).
+
+// Cari bagian bisu pada rentang frame [in, out] lalu kirim XML potongan yang bersuara.
+void MainWindow::findSilence(Mlt::Producer source,
+                             int in,
+                             int out,
+                             std::function<void(const QString &)> done)
+{
+    const auto file = QString::fromUtf8(source.get("resource"));
+    const double fps = MLT.profile().fps();
+    const double total = (out - in + 1) / fps;
+    const QDir appDir(qApp->applicationDirPath());
+    QString ffmpeg = appDir.filePath("ffmpeg");
+    if (!QFileInfo::exists(ffmpeg) && !QFileInfo::exists(ffmpeg + ".exe"))
+        ffmpeg = "ffmpeg";
+    auto process = new QProcess(this);
+    showStatusMessage(tr("Looking for silence..."));
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            showStatusMessage(tr("FFmpeg failed to start"));
+            process->deleteLater();
+        }
+    });
+    connect(process,
+            &QProcess::finished,
+            this,
+            [this, process, source, in, out, fps, total, done](int code) mutable {
+                process->deleteLater();
+                const auto log = QString::fromUtf8(process->readAllStandardError());
+                if (code != 0) {
+                    showStatusMessage(tr("This file has no readable audio"));
+                    return;
+                }
+                const double pad = 0.1; // sisakan sedikit agar kata tidak terpotong
+                Mlt::Playlist playlist(MLT.profile());
+                bool removed = false;
+                auto keep = [&](double from, double to) {
+                    const int a = in + qRound(from * fps);
+                    const int b = qMin(in + qRound(to * fps) - 1, out);
+                    if (b - a >= 2)
+                        playlist.append(source, a, b);
+                };
+                double start = 0.0;
+                QRegularExpression marks("silence_(start|end): (-?[\\d.]+)");
+                for (auto it = marks.globalMatch(log); it.hasNext();) {
+                    const auto m = it.next();
+                    const double t = m.captured(2).toDouble();
+                    if (m.captured(1) == "start") {
+                        removed = true;
+                        if (t - start > 0.05)
+                            keep(start, t + pad);
+                        start = total; // diganti saat silence_end ditemukan
+                    } else {
+                        start = qMax(0.0, t - pad);
+                    }
+                }
+                if (total - start > 0.2)
+                    keep(start, total);
+                if (!removed)
+                    showStatusMessage(tr("No silence found"));
+                else if (!playlist.count())
+                    showStatusMessage(tr("The whole file is silent"));
+                else {
+                    done(MLT.XML(&playlist));
+                    showStatusMessage(tr("Silence removed"));
+                }
+            });
+    process->start(ffmpeg,
+                   {"-nostdin", "-hide_banner", "-nostats",
+                    "-ss", QString::number(in / fps, 'f', 3),
+                    "-t", QString::number(total, 'f', 3),
+                    "-i", file, "-vn", "-af", "silencedetect=noise=-30dB:d=0.5",
+                    "-f", "null", "-"});
+}
+
+// Tombol bilah atas: pilih berkas, potongannya ditambahkan ke timeline.
+void MainWindow::autoCutSilence()
+{
+    const auto file = QFileDialog::getOpenFileName(this, tr("Auto Cut Silence"), Settings.openPath());
+    if (file.isEmpty())
+        return;
+    Mlt::Producer source(MLT.profile(), file.toUtf8().constData());
+    if (!source.is_valid())
+        return;
+    findSilence(source, 0, source.get_length() - 1, [this](const QString &xml) {
+        if (m_timelineDock->model()->trackList().isEmpty())
+            m_timelineDock->addVideoTrack();
+        undoStack()->push(new Timeline::AppendCommand(*m_timelineDock->model(), 0, xml));
+        m_timelineDock->show();
+    });
+}
+
+// Klik kanan klip: ganti klip itu dengan potongan yang bersuara (sekali undo).
+void MainWindow::cutSilenceInSelection()
+{
+    const auto selected = m_timelineDock->selection();
+    if (selected.isEmpty())
+        return;
+    const int clip = selected.first().x();
+    const int track = selected.first().y();
+    auto info = m_timelineDock->model()->getClipInfo(track, clip);
+    const QString service = info && info->producer
+                                ? QString::fromLatin1(info->producer->get("mlt_service"))
+                                : QString();
+    if (!service.startsWith("avformat")) {
+        showStatusMessage(tr("Select a normal video or audio clip"));
+        return;
+    }
+    const int position = info->start;
+    const QString before = QString::fromUtf8(info->producer->get("resource"));
+    const int in = info->frame_in;
+    const int out = info->frame_out;
+    findSilence(Mlt::Producer(info->producer), in, out, [=, this](const QString &xml) {
+        // Batalkan bila timeline berubah selama analisis.
+        auto now = m_timelineDock->model()->getClipInfo(track, clip);
+        if (!now || !now->producer || now->start != position || now->frame_in != in
+            || now->frame_out != out
+            || QString::fromUtf8(now->producer->get("resource")) != before)
+            return;
+        m_timelineDock->setSelection();
+        auto model = m_timelineDock->model();
+        auto markers = m_timelineDock->gasMarkers();
+        undoStack()->beginMacro(tr("Cut Silence"));
+        undoStack()->push(
+            new Timeline::RemoveCommand(*model, *markers, track, clip, false, false));
+        undoStack()->push(new Timeline::InsertCommand(
+            *model, *markers, track, position, xml, false, false, false));
+        undoStack()->endMacro();
+    });
+}
+
+// Ukuran, posisi, dan rotasi: tambahkan filter lalu atur dengan gagang di pratinjau.
+void MainWindow::addTransform()
+{
+    static bool pending = false;
+    if (pending)
+        return;
+    pending = true;
+    m_timelineDock->selectClipUnderPlayhead();
+    m_filtersDock->show();
+    m_filtersDock->raise();
+    QTimer::singleShot(300, this, [this]() {
+        auto meta = m_filterController->metadata("affineSizePosition");
+        pending = false;
+        if (!meta || !MLT.producer())
+            return;
+        auto model = m_filterController->attachedModel();
+        for (int i = 0; i < model->rowCount(); ++i) {
+            if (model->getMetadata(i) == meta) {
+                m_filterController->setCurrentFilter(i);
+                return;
+            }
+        }
+        model->add(meta);
+    });
+}
+
+// Discord Rich Presence lewat pipa lokal Discord. Butuh Application ID milik pengguna.
+void MainWindow::startDiscord()
+{
+    auto socket = new QLocalSocket(this);
+    auto retry = new QTimer(this);
+    const qint64 since = QDateTime::currentSecsSinceEpoch();
+    auto send = [socket](qint32 op, const QJsonObject &body) {
+        const auto json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        QByteArray frame(8, 0);
+        qToLittleEndian<qint32>(op, frame.data());
+        qToLittleEndian<qint32>(json.size(), frame.data() + 4);
+        socket->write(frame + json);
+    };
+    connect(socket, &QLocalSocket::connected, this, [send]() {
+        send(0, {{"v", 1}, {"client_id", QSettings().value("discord/clientId").toString()}});
+    });
+    auto sent = std::make_shared<bool>(false);
+    connect(socket, &QLocalSocket::readyRead, this, [socket, send, since, sent]() {
+        socket->readAll();
+        if (*sent)
+            return;
+        *sent = true;
+        QJsonObject activity{{"details", "Sedang mengedit video"},
+                             {"timestamps", QJsonObject{{"start", since}}}};
+        send(1,
+             {{"cmd", "SET_ACTIVITY"},
+              {"nonce", "gas-ngedit"},
+              {"args",
+               QJsonObject{{"pid", QCoreApplication::applicationPid()}, {"activity", activity}}}});
+    });
+    connect(retry, &QTimer::timeout, this, [socket, sent]() {
+        if (socket->state() == QLocalSocket::UnconnectedState
+            && !QSettings().value("discord/clientId").toString().isEmpty()) {
+            *sent = false;
+            socket->connectToServer("discord-ipc-0");
+        }
+    });
+    retry->start(5000);
+}

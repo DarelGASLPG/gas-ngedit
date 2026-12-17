@@ -256,7 +256,7 @@ void VideoWidget::mouseMoveEvent(QMouseEvent *event)
     if (!MLT.producer())
         return;
     if (MLT.isMultitrack() || MLT.isPlaylist()) {
-        MAIN.showStatusMessage(tr("You cannot drag from Project."));
+        MAIN.addTransform();
         return;
     } else if (!MLT.isSeekableClip()) {
         MAIN.showStatusMessage(tr("You cannot drag a non-seekable source"));

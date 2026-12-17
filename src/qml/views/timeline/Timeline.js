@@ -139,6 +139,10 @@ function onMouseWheel(wheel) {
         }
     } else {
         // Scroll
+        if (!(wheel.modifiers & Qt.AltModifier) && tracksFlickable.contentHeight > tracksFlickable.height && wheel.angleDelta.y) {
+            tracksFlickable.contentY = clamp(tracksFlickable.contentY - wheel.angleDelta.y, 0, tracksFlickable.contentHeight - tracksFlickable.height);
+            return;
+        }
         if ((wheel.pixelDelta.x || wheel.pixelDelta.y) && wheel.modifiers === Qt.NoModifier) {
             let x = wheel.pixelDelta.x
             let y = wheel.pixelDelta.y
