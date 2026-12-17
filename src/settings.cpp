@@ -912,7 +912,7 @@ void ShotcutSettings::setPlayerZoom(float f)
 
 int ShotcutSettings::playerPreviewScale() const
 {
-    return settings.value("player/previewScale", 0).toInt();
+    return settings.value("player/previewScale", 540).toInt();
 }
 
 void ShotcutSettings::setPlayerPreviewScale(int i)

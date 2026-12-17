@@ -71,6 +71,7 @@ class MainWindow : public QMainWindow
 public:
     void cutSilenceInSelection();
     void addTransform();
+    void addClipFilter(const QString &id, bool audioAllowed);
     enum LayoutMode { Custom = 0, Logging, Editing, Effects, Color, Audio, PlayerOnly };
 
     static MainWindow &singleton();
@@ -198,6 +199,7 @@ private:
                      int out,
                      std::function<void(const QString &)> done);
     void startDiscord();
+    void removeEmptyTracks();
     void showIncompatibleProjectMessage(const QString &shotcutVersion);
     void restartAfterChangeTheme();
     void backup();

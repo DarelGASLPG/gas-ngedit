@@ -286,6 +286,8 @@
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Show clip information</source><translation>Tampilkan info klip</translation></message>
+    <message><source>Strength (1 = gentle, 10 = no silence left)</source><translation>Kekuatan (1 = lembut, 10 = tanpa jeda bisu)</translation></message>
     <message><source>Effects</source><translation>Efek</translation></message>
     <message><source>No silence found</source><translation>Tidak ada bagian bisu</translation></message>
     <message><source>Select a normal video or audio clip</source><translation>Pilih klip video atau audio biasa</translation></message>
@@ -650,6 +652,9 @@
 </context>
 <context>
     <name>TimelineDock</name>
+    <message><source>Volume</source><translation>Volume</translation></message>
+    <message><source>Color</source><translation>Warna</translation></message>
+    <message><source>More</source><translation>Lainnya</translation></message>
     <message><source>Cut Silence</source><translation>Potong Bisu</translation></message>
     <message><source>Timeline</source><translation>Lini Masa</translation></message>
     <message><source>Edit</source><translation>Sunting</translation></message>

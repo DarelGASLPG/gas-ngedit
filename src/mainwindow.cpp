@@ -2946,6 +2946,14 @@ void MainWindow::setupGasTopBar()
     bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
     addToolBar(Qt::TopToolBarArea, bar);
 
+    auto logo = new QLabel(bar);
+    logo->setPixmap(QPixmap(":/icons/shotcut-logo-320x320.png")
+                        .scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    logo->setContentsMargins(6, 0, 6, 0);
+    bar->addWidget(logo);
+    auto title = new QLabel(QStringLiteral("<b>GAS NGEDIT</b>"), bar);
+    title->setContentsMargins(0, 0, 16, 0);
+    bar->addWidget(title);
     auto dropDown = [bar](const QString &text, QMenu *menu) {
         auto button = new QToolButton(bar);
         button->setText(text);
@@ -3014,6 +3022,16 @@ void MainWindow::setupGasTopBar()
     main->addMenu(ui->menuProfile)->setText(tr("Ratio"));
     main->addAction(ui->actionKeyboardShortcuts);
     main->addMenu(ui->menuLanguage);
+    auto info = main->addAction(tr("Show clip information"));
+    info->setCheckable(true);
+    connect(info, &QAction::toggled, this, [this](bool on) {
+        m_propertiesDock->setVisible(on);
+        m_subtitlesDock->setVisible(on);
+    });
+    QTimer::singleShot(600, this, [this]() {
+        m_propertiesDock->hide();
+        m_subtitlesDock->hide();
+    });
     dropDown(tr("Menu"), main);
     panel(ui->actionEncode->icon(), tr("Export"), m_encodeDock);
     bar->widgetForAction(bar->actions().constLast())
@@ -3043,6 +3061,9 @@ void MainWindow::setupGasTopBar()
             QSettings().setValue("discord/clientId", id.trimmed());
     });
     startDiscord();
+    connect(undoStack(), &QUndoStack::indexChanged, this, [this]() {
+        QTimer::singleShot(0, this, &MainWindow::removeEmptyTracks);
+    });
     setupGasPanels();
 
     if (qApp->arguments().size() < 2)
@@ -3464,12 +3485,10 @@ void MainWindow::updateWindowTitle()
         profileText = tr("Automatic");
 #ifdef Q_OS_MAC
     setWindowTitle(
-        QStringLiteral("%1 - %2 - %3").arg(shownName).arg(profileText).arg(qApp->applicationName()));
+        qApp->applicationName());
+    Q_UNUSED(shownName)
 #else
-    setWindowTitle(QStringLiteral("%1[*] - %2 - %3")
-                       .arg(shownName)
-                       .arg(profileText)
-                       .arg(qApp->applicationName()));
+    setWindowTitle(qApp->applicationName() + "[*]");
 #endif
 }
 
@@ -7371,5 +7390,6 @@ void MainWindow::on_actionLeaveSafeMode_triggered()
 
 #include "commands/timelinecommands.h"
 #include "commands/undohelper.h"
+#include "commands/timelinecommands.h"
 #include "gasfeatures.inc"
 #include "gaspanels.inc"

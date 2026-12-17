@@ -59,6 +59,18 @@ void MainWindow::findSilence(Mlt::Producer source,
     QString ffmpeg = appDir.filePath("ffmpeg");
     if (!QFileInfo::exists(ffmpeg) && !QFileInfo::exists(ffmpeg + ".exe"))
         ffmpeg = "ffmpeg";
+    bool ok = false;
+    const int strength = QInputDialog::getInt(this,
+                                              tr("Cut Silence"),
+                                              tr("Strength (1 = gentle, 10 = no silence left)"),
+                                              QSettings().value("silence/strength", 5).toInt(),
+                                              1,
+                                              10,
+                                              1,
+                                              &ok);
+    if (!ok)
+        return;
+    QSettings().setValue("silence/strength", strength);
     auto process = new QProcess(this);
     showStatusMessage(tr("Looking for silence..."));
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError e) {
@@ -70,14 +82,14 @@ void MainWindow::findSilence(Mlt::Producer source,
     connect(process,
             &QProcess::finished,
             this,
-            [this, process, source, in, out, fps, total, done](int code) mutable {
+            [this, process, source, in, out, fps, total, done, strength](int code) mutable {
                 process->deleteLater();
                 const auto log = QString::fromUtf8(process->readAllStandardError());
                 if (code != 0) {
                     showStatusMessage(tr("This file has no readable audio"));
                     return;
                 }
-                const double pad = 0.1; // sisakan sedikit agar kata tidak terpotong
+                const double pad = 0.35 - strength * 0.03; // sisakan sedikit agar kata tidak terpotong
                 Mlt::Playlist playlist(MLT.profile());
                 bool removed = false;
                 auto keep = [&](double from, double to) {
@@ -115,7 +127,9 @@ void MainWindow::findSilence(Mlt::Producer source,
                    {"-nostdin", "-hide_banner", "-nostats",
                     "-ss", QString::number(in / fps, 'f', 3),
                     "-t", QString::number(total, 'f', 3),
-                    "-i", file, "-vn", "-af", "silencedetect=noise=-30dB:d=0.5",
+                    "-i", file, "-vn", "-af", QString("silencedetect=noise=%1dB:d=%2")
+                        .arg(-45 + strength * 2.5)
+                        .arg(1.5 - strength * 0.13),
                     "-f", "null", "-"});
 }
 
@@ -172,8 +186,40 @@ void MainWindow::cutSilenceInSelection()
     });
 }
 
+void MainWindow::removeEmptyTracks()
+{
+    auto stack = undoStack();
+    if (!stack->count() || stack->index() != stack->count())
+        return;
+    if (dynamic_cast<const Timeline::AddTrackCommand *>(stack->command(stack->count() - 1)))
+        return;
+    auto model = m_timelineDock->model();
+    for (int i = 0; i < model->trackList().size(); ++i) {
+        const auto &track = model->trackList()[i];
+        bool used = false;
+        for (int clip = 0; clip < model->rowCount(model->index(i)); ++clip) {
+            auto info = model->getClipInfo(i, clip);
+            used = used || (info && info->producer && !info->producer->is_blank());
+        }
+        if (used)
+            continue;
+        int videos = 0;
+        for (const auto &other : model->trackList())
+            videos += other.type == VideoTrackType;
+        if (track.type == VideoTrackType && videos < 2)
+            continue;
+        stack->push(new Timeline::RemoveTrackCommand(*model, i));
+        return; // trek berikutnya ditangani pada sinyal selanjutnya
+    }
+}
+
 // Ukuran, posisi, dan rotasi: tambahkan filter lalu atur dengan gagang di pratinjau.
 void MainWindow::addTransform()
+{
+    addClipFilter("affineSizePosition", false);
+}
+
+void MainWindow::addClipFilter(const QString &id, bool audioAllowed)
 {
     static bool pending = false;
     if (pending)
@@ -182,13 +228,13 @@ void MainWindow::addTransform()
     // Ukuran/rotasi hanya untuk video: bila trek aktif audio, pindah ke trek video pertama.
     const auto &tracks = m_timelineDock->model()->trackList();
     const int current = m_timelineDock->currentTrack();
-    if (current >= 0 && current < tracks.size() && tracks[current].type == AudioTrackType)
+    if (!audioAllowed && current >= 0 && current < tracks.size() && tracks[current].type == AudioTrackType)
         m_timelineDock->setCurrentTrack(0);
     m_timelineDock->selectClipUnderPlayhead();
     m_filtersDock->show();
     m_filtersDock->raise();
-    QTimer::singleShot(300, this, [this]() {
-        auto meta = m_filterController->metadata("affineSizePosition");
+    QTimer::singleShot(300, this, [this, id]() {
+        auto meta = m_filterController->metadata(id);
         pending = false;
         if (!meta || !MLT.producer())
             return;

@@ -15,6 +15,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QColorDialog>
+#include <QQmlContext>
+#include <QSettings>
 #include "timelinedock.h"
 
 #include "Logger.h"
@@ -400,6 +403,44 @@ TimelineDock::TimelineDock(QWidget *parent)
     toolbar->addAction(Actions["timelineZoomFitAction"]);
     toolbar->addSeparator();
     toolbar->addAction(Actions["timelineRecordAudioAction"]);
+    QList<QAction *> extra;
+    for (auto name : {"timelineCopyAction", "timelinePasteAction", "timelineLiftAction",
+                      "timelineOverwriteAction", "timelineMarkerAction", "timelinePrevMarkerAction",
+                      "timelineNextMarkerAction", "timelineScrubDragAction",
+                      "timelineRippleAllTracksAction", "timelineRippleMarkersAction",
+                      "timelineRecordAudioAction"})
+        extra << Actions[name];
+    // Disembunyikan hanya dari bilah ini; aksi dan pintasannya tetap aktif.
+    auto showExtra = [toolbar, extra](bool on) {
+        for (auto action : extra) {
+            if (auto widget = toolbar->widgetForAction(action)) {
+                for (auto holder : toolbar->actions()) {
+                    if (holder == action)
+                        widget->setMaximumWidth(on ? QWIDGETSIZE_MAX : 0);
+                }
+            }
+        }
+    };
+    showExtra(false);
+    toolbar->addSeparator();
+    toolbar->addAction(tr("Volume"), this, []() { MAIN.addClipFilter("audioGain", true); });
+    toolbar->addAction(tr("Color"), this, [this]() {
+        const auto color = QColorDialog::getColor(
+            QColor(QSettings().value("timeline/clipColor", "#23698c").toString()), this);
+        if (!color.isValid())
+            return;
+        QSettings().setValue("timeline/clipColor", color.name());
+        m_quickView.rootContext()->setContextProperty("gasClipColor", color.name());
+    });
+    auto more = toolbar->addAction(tr("More"));
+    more->setCheckable(true);
+    for (auto action : toolbar->actions().mid(toolbar->actions().size() - 3)) {
+        if (auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action))) {
+            button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(action->text()) + 20);
+        }
+    }
+    connect(more, &QAction::toggled, this, showExtra);
     vboxLayout->setMenuBar(toolbar);
 
     qmlRegisterType<MultitrackModel>("Shotcut.Models", 1, 0, "MultitrackModel");
@@ -1798,14 +1839,14 @@ void TimelineDock::setupActions()
     Actions.add("timelineRebuildAudioWaveformAction", action);
 
     action = new QAction(tr("Ripple Trim Clip In"), this);
-    action->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_I));
+    action->setShortcuts({QKeySequence(Qt::SHIFT | Qt::Key_I), QKeySequence(Qt::Key_Q)});
     connect(action, &QAction::triggered, this, [&]() {
         trimClipAtPlayhead(TimelineDock::TrimInPoint, true);
     });
     Actions.add("timelineRippleTrimClipInAction", action);
 
     action = new QAction(tr("Ripple Trim Clip Out"), this);
-    action->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_O));
+    action->setShortcuts({QKeySequence(Qt::SHIFT | Qt::Key_O), QKeySequence(Qt::Key_W)});
     connect(action, &QAction::triggered, this, [&]() {
         trimClipAtPlayhead(TimelineDock::TrimOutPoint, true);
     });
@@ -5137,6 +5178,8 @@ void TimelineDock::load(bool force)
         sourcePath.cd("views");
         sourcePath.cd("timeline");
         m_quickView.setFocusPolicy(isFloating() ? Qt::NoFocus : Qt::StrongFocus);
+        m_quickView.rootContext()->setContextProperty(
+            "gasClipColor", QSettings().value("timeline/clipColor", "").toString());
         m_quickView.setSource(QUrl::fromLocalFile(sourcePath.filePath("timeline.qml")));
         if (force && Settings.timelineShowWaveforms())
             m_model.reload();

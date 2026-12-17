@@ -323,7 +323,7 @@ Item {
         MouseArea {
             id: positionMouseArea
 
-            anchors.fill: (_positionDragLocked || _positionDragEnabled) ? parent : positionHandle
+            anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeAllCursor
             drag.target: rectangle
