@@ -286,6 +286,25 @@
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Scale</source><translation>Ukuran</translation></message>
+    <message><source>Rotate</source><translation>Rotasi</translation></message>
+    <message><source>Position X</source><translation>Posisi X</translation></message>
+    <message><source>Position Y</source><translation>Posisi Y</translation></message>
+    <message><source>Opacity</source><translation>Opasitas</translation></message>
+    <message><source>Keyframe</source><translation>Keyframe</translation></message>
+    <message><source>Previous Keyframe</source><translation>Keyframe sebelumnya</translation></message>
+    <message><source>Next Keyframe</source><translation>Keyframe berikutnya</translation></message>
+    <message><source>Reset</source><translation>Atur ulang</translation></message>
+    <message><source>Video</source><translation>Video</translation></message>
+    <message><source>Audio</source><translation>Audio</translation></message>
+    <message><source>Volume</source><translation>Volume</translation></message>
+    <message><source>Size of the clip in percent</source><translation>Ukuran klip dalam persen</translation></message>
+    <message><source>Rotation in degrees</source><translation>Rotasi dalam derajat</translation></message>
+    <message><source>Horizontal position in percent</source><translation>Posisi mendatar dalam persen</translation></message>
+    <message><source>Vertical position in percent</source><translation>Posisi tegak dalam persen</translation></message>
+    <message><source>0 = transparent, 100 = solid</source><translation>0 = transparan, 100 = penuh</translation></message>
+    <message><source>Add Keyframe: saves these values at the playhead. Change values at another time to animate.</source><translation>Tambah keyframe: menyimpan nilai ini di garis putar. Ubah nilai di waktu lain untuk membuat animasi.</translation></message>
+    <message><source>Volume of the selected clip only, in dB</source><translation>Volume khusus klip terpilih, dalam dB</translation></message>
     <message><source>Show clip information</source><translation>Tampilkan info klip</translation></message>
     <message><source>Strength (1 = gentle, 10 = no silence left)</source><translation>Kekuatan (1 = lembut, 10 = tanpa jeda bisu)</translation></message>
     <message><source>Effects</source><translation>Efek</translation></message>

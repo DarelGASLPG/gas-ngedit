@@ -2939,6 +2939,11 @@ void MainWindow::readWindowSettings()
 void MainWindow::setupGasTopBar()
 {
     ui->mainToolBar->hide();
+    for (auto button : m_player->findChildren<QToolButton *>()) {
+        const auto tip = button->toolTip().toLower();
+        if (tip.contains("grid") || tip.contains("loop") || tip.contains("jack"))
+            button->hide();
+    }
     auto bar = new QToolBar(this);
     bar->setObjectName("gasTopBar");
     bar->setMovable(false);
@@ -4606,7 +4611,7 @@ void MainWindow::changeTheme(const QString &theme)
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 #endif
         QApplication::setStyle(kStyleFusion);
-        const QColor window("#121215"), base("#08080a"), text("#ececf1"), accent("#9966cc");
+        const QColor window("#1b1b1d"), base("#131315"), text("#ececf1"), accent("#9966cc");
         QPalette p;
         for (auto r : {QPalette::Window, QPalette::Button})
             p.setColor(r, window);
@@ -4614,8 +4619,8 @@ void MainWindow::changeTheme(const QString &theme)
                        QPalette::ToolTipText})
             p.setColor(r, text);
         p.setColor(QPalette::Base, base);
-        p.setColor(QPalette::AlternateBase, QColor("#18181c"));
-        p.setColor(QPalette::ToolTipBase, QColor("#1e1e23"));
+        p.setColor(QPalette::AlternateBase, QColor("#232326"));
+        p.setColor(QPalette::ToolTipBase, QColor("#2c2c30"));
         p.setColor(QPalette::Highlight, accent);
         p.setColor(QPalette::HighlightedText, QColor("#ffffff"));
         p.setColor(QPalette::Link, accent);
@@ -4625,20 +4630,20 @@ void MainWindow::changeTheme(const QString &theme)
         QApplication::setPalette(p);
         qApp->setStyleSheet(QStringLiteral(
             "QMainWindow::separator { background: #000000; width: 6px; height: 6px; }"
-            "QDialog, QMessageBox { background: #121215; }"
-            "QPushButton { background: #1e1e23; border: 0; border-radius: 6px; padding: 6px 16px; }"
-            "QPushButton:hover { background: #2d2140; }"
+            "QDialog, QMessageBox { background: #1b1b1d; }"
+            "QPushButton { background: #2c2c30; border: 0; border-radius: 6px; padding: 6px 16px; }"
+            "QPushButton:hover { background: #3b3350; }"
             "QPushButton:default { background: #7e4fb3; color: #ffffff; }"
-            "QMenu { background: #18181c; border: 1px solid #1e1e23; padding: 4px; }"
+            "QMenu { background: #232326; border: 1px solid #2c2c30; padding: 4px; }"
             "QMenu::item { padding: 6px 24px; border-radius: 4px; }"
             "QMenu::item:selected { background: #9966cc; color: #ffffff; }"
-            "QLineEdit, QPlainTextEdit, QTextEdit { background: #08080a; border: 1px solid #1e1e23;"
+            "QLineEdit, QPlainTextEdit, QTextEdit { background: #131315; border: 1px solid #2c2c30;"
             " border-radius: 6px; padding: 3px; }"
-            "QDockWidget::title { background: #18181c; padding: 9px;"
+            "QDockWidget::title { background: #232326; padding: 9px;"
             " border-top-left-radius: 8px; border-top-right-radius: 8px; }"
             "QToolBar { border: 0; padding: 4px; spacing: 6px; }"
             "QToolButton { border-radius: 6px; padding: 4px; }"
-            "QToolButton:hover { background: #1e1e23; }"
+            "QToolButton:hover { background: #2c2c30; }"
             "QTabBar::tab { background: transparent; color: #9a9da8; padding: 6px 12px; }"
             "QTabBar::tab:selected { color: #9966cc; border-bottom: 2px solid #9966cc; }"));
         QIcon::setThemeName(kThemeDark);

@@ -157,59 +157,224 @@ void MainWindow::setupGasPanels()
     card(looks, "Terang", [this]() { gasFilter("gasLight", "brightness", {{"level", "1.25"}}); });
     card(looks, "Gelap", [this]() { gasFilter("gasLight", "brightness", {{"level", "0.75"}}); });
 
-    // Panel Detail: ukuran, rotasi, posisi. Bekerja di tab Project.
+    // Inspektur ala editor modern: tab Video/Audio, nilai per klip, keyframe berlian.
     auto detail = makeDock("Detail", "gasDetailDock");
-    auto box = new QWidget(detail);
-    auto form = new QFormLayout(box);
-    auto slider = [box, form](const QString &label, int min, int max, int value) {
-        auto spin = new QSpinBox(box);
-        auto bar = new QSlider(Qt::Horizontal, box);
+    auto inspector = new QTabWidget(detail);
+    auto video = new QWidget(inspector);
+    auto form = new QFormLayout(video);
+    struct Prop { QSpinBox *spin; QSlider *bar; QToolButton *key; };
+    auto state = std::make_shared<QMap<int, QList<double>>>(); // bingkai -> {skala, rotasi, x, y, opasitas}
+    auto busy = std::make_shared<bool>(false);
+    auto props = std::make_shared<QList<QSpinBox *>>();
+    auto row = [=, this](const QString &label, int min, int max, int value, const QString &tip) {
+        auto spin = new QSpinBox(video);
+        auto bar = new QSlider(Qt::Horizontal, video);
         spin->setRange(min, max);
         bar->setRange(min, max);
         spin->setValue(value);
         bar->setValue(value);
-        QObject::connect(bar, &QSlider::valueChanged, spin, &QSpinBox::setValue);
-        QObject::connect(spin, &QSpinBox::valueChanged, bar, &QSlider::setValue);
-        auto row = new QHBoxLayout;
-        row->addWidget(bar);
-        row->addWidget(spin);
-        form->addRow(label, row);
+        spin->setToolTip(tip);
+        bar->setToolTip(tip);
+        connect(bar, &QSlider::valueChanged, spin, &QSpinBox::setValue);
+        connect(spin, &QSpinBox::valueChanged, bar, &QSlider::setValue);
+        auto line = new QHBoxLayout;
+        line->addWidget(bar);
+        line->addWidget(spin);
+        form->addRow(label, line);
+        props->append(spin);
         return spin;
     };
-    auto scale = slider("Ukuran %", 10, 400, 100);
-    auto rotation = slider("Rotasi °", -180, 180, 0);
-    auto x = slider("Posisi X %", -100, 100, 0);
-    auto y = slider("Posisi Y %", -100, 100, 0);
-    auto apply = [this, scale, rotation, x, y]() {
-        const double s = scale->value() / 100.0;
-        const int pw = MLT.profile().width(), ph = MLT.profile().height();
-        const auto rect = QString("%1 %2 %3 %4 1")
-                              .arg((pw - pw * s) / 2 + pw * x->value() / 100.0)
-                              .arg((ph - ph * s) / 2 + ph * y->value() / 100.0)
-                              .arg(pw * s)
-                              .arg(ph * s);
-        gasFilter("affineSizePosition",
-                  "affine",
-                  {{"transition.rect", rect},
-                   {"transition.fix_rotate_x", QString::number(rotation->value())},
-                   {"transition.fill", "1"},
-                   {"transition.distort", "0"},
-                   {"transition.halign", "center"},
-                   {"transition.valign", "middle"},
-                   {"transition.threads", "0"},
-                   {"background", "color:#00000000"}});
+    auto scale = row(tr("Scale"), 10, 400, 100, tr("Size of the clip in percent"));
+    auto rotation = row(tr("Rotate"), -180, 180, 0, tr("Rotation in degrees"));
+    auto x = row(tr("Position X"), -100, 100, 0, tr("Horizontal position in percent"));
+    auto y = row(tr("Position Y"), -100, 100, 0, tr("Vertical position in percent"));
+    auto opacity = row(tr("Opacity"), 0, 100, 100, tr("0 = transparent, 100 = solid"));
+    auto clipFrame = [this]() -> int {
+        const auto sel = m_timelineDock->selection();
+        if (sel.isEmpty())
+            return -1;
+        auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
+        return info ? m_timelineDock->position() - info->start : -1;
     };
-    for (auto spin : {scale, rotation, x, y})
-        connect(spin, &QSpinBox::valueChanged, this, apply);
-    auto reset = new QPushButton("Atur ulang", box);
-    connect(reset, &QPushButton::clicked, this, [scale, rotation, x, y]() {
+    auto values = [=]() {
+        return QList<double>{double(scale->value()), double(rotation->value()), double(x->value()),
+                             double(y->value()), double(opacity->value())};
+    };
+    auto interpolate = [=](int frame) {
+        if (state->isEmpty())
+            return values();
+        auto after = state->lowerBound(frame);
+        if (after == state->begin())
+            return after.value();
+        if (after == state->end())
+            return (--after).value();
+        auto before = after - 1;
+        const double t = double(frame - before.key()) / (after.key() - before.key());
+        QList<double> v;
+        for (int i = 0; i < 5; ++i)
+            v << before.value()[i] + (after.value()[i] - before.value()[i]) * t;
+        return v;
+    };
+    // Tulis ke filter: nilai tetap, atau animasi bila ada keyframe.
+    auto write = [=, this]() {
+        const int pw = MLT.profile().width(), ph = MLT.profile().height();
+        auto rectOf = [&](const QList<double> &v) {
+            const double s = v[0] / 100.0;
+            return QString("%1 %2 %3 %4 %5")
+                .arg((pw - pw * s) / 2 + pw * v[2] / 100.0)
+                .arg((ph - ph * s) / 2 + ph * v[3] / 100.0)
+                .arg(pw * s)
+                .arg(ph * s)
+                .arg(v[4] / 100.0);
+        };
+        QString rect, rot;
+        if (state->isEmpty()) {
+            rect = rectOf(values());
+            rot = QString::number(rotation->value());
+        } else {
+            for (auto it = state->begin(); it != state->end(); ++it) {
+                rect += QString("%1=%2;").arg(it.key()).arg(rectOf(it.value()));
+                rot += QString("%1=%2;").arg(it.key()).arg(it.value()[1]);
+            }
+            rect.chop(1);
+            rot.chop(1);
+        }
+        gasFilter("affineSizePosition", "affine",
+                  {{"transition.rect", rect}, {"transition.fix_rotate_x", rot},
+                   {"transition.fill", "1"}, {"transition.distort", "0"},
+                   {"transition.halign", "center"}, {"transition.valign", "middle"},
+                   {"transition.threads", "0"}, {"background", "color:#00000000"}});
+    };
+    auto keyButton = new QToolButton(video);
+    keyButton->setText(QString::fromUtf8("◇"));
+    keyButton->setCheckable(true);
+    keyButton->setToolTip(tr("Add Keyframe: saves these values at the playhead. Change values at another time to animate."));
+    auto prev = new QToolButton(video);
+    prev->setText(QString::fromUtf8("◀"));
+    prev->setToolTip(tr("Previous Keyframe"));
+    auto next = new QToolButton(video);
+    next->setText(QString::fromUtf8("▶"));
+    next->setToolTip(tr("Next Keyframe"));
+    auto keys = new QHBoxLayout;
+    keys->addWidget(new QLabel(tr("Keyframe"), video));
+    keys->addStretch();
+    keys->addWidget(prev);
+    keys->addWidget(keyButton);
+    keys->addWidget(next);
+    form->insertRow(0, keys);
+    auto refresh = [=, this]() {
+        const int f = clipFrame();
+        keyButton->setEnabled(f >= 0);
+        *busy = true;
+        if (f >= 0 && !state->isEmpty()) {
+            const auto v = interpolate(f);
+            for (int i = 0; i < 5; ++i)
+                props->at(i)->setValue(qRound(v[i]));
+        }
+        keyButton->setChecked(state->contains(f));
+        keyButton->setText(state->contains(f) ? QString::fromUtf8("◆") : QString::fromUtf8("◇"));
+        *busy = false;
+    };
+    for (auto spin : *props)
+        connect(spin, &QSpinBox::valueChanged, this, [=]() {
+            if (*busy)
+                return;
+            const int f = clipFrame();
+            if (f >= 0 && !state->isEmpty())
+                (*state)[f] = values(); // mengubah nilai = otomatis membuat keyframe
+            write();
+            refresh();
+        });
+    connect(keyButton, &QToolButton::clicked, this, [=]() {
+        const int f = clipFrame();
+        if (f < 0)
+            return;
+        if (state->contains(f)) {
+            state->remove(f);
+        } else {
+            if (state->isEmpty())
+                (*state)[0] = values();
+            (*state)[f] = values();
+        }
+        write();
+        refresh();
+    });
+    auto jump = [=, this](bool forward) {
+        const int f = clipFrame();
+        const auto sel = m_timelineDock->selection();
+        if (f < 0 || state->isEmpty())
+            return;
+        auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
+        auto it = forward ? state->upperBound(f) : state->lowerBound(f);
+        if (forward && it != state->end())
+            m_timelineDock->setPosition(info->start + it.key());
+        else if (!forward && it != state->begin())
+            m_timelineDock->setPosition(info->start + (--it).key());
+    };
+    connect(prev, &QToolButton::clicked, this, [=]() { jump(false); });
+    connect(next, &QToolButton::clicked, this, [=]() { jump(true); });
+    auto reset = new QPushButton(tr("Reset"), video);
+    connect(reset, &QPushButton::clicked, this, [=]() {
+        state->clear();
+        *busy = true;
         scale->setValue(100);
         rotation->setValue(0);
         x->setValue(0);
         y->setValue(0);
+        opacity->setValue(100);
+        *busy = false;
+        write();
+        refresh();
     });
     form->addRow(reset);
-    detail->setWidget(box);
+    // Klip baru dipilih: baca keyframe tersimpan dari filternya.
+    connect(m_timelineDock, &TimelineDock::selectionChanged, this, [=, this]() {
+        state->clear();
+        const auto sel = m_timelineDock->selection();
+        if (!sel.isEmpty()) {
+            auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
+            if (info && info->producer) {
+                for (int i = 0; i < info->producer->filter_count(); ++i) {
+                    std::unique_ptr<Mlt::Filter> f(info->producer->filter(i));
+                    if (f && qstrcmp(f->get("shotcut:filter"), "affineSizePosition") == 0)
+                        for (const auto &part : QString(f->get("transition.rect")).split(';')) {
+                            const auto kv = part.split('=');
+                            const auto n = (kv.size() == 2 ? kv[1] : part).split(' ');
+                            if (kv.size() == 2 && n.size() >= 5) {
+                                const double w = n[2].toDouble() / MLT.profile().width();
+                                (*state)[kv[0].toInt()] = {w * 100,
+                                    QString(f->get("transition.fix_rotate_x")).split(';').value(state->size()).split('=').last().toDouble(),
+                                    (n[0].toDouble() - (MLT.profile().width() - n[2].toDouble()) / 2) * 100 / MLT.profile().width(),
+                                    (n[1].toDouble() - (MLT.profile().height() - n[3].toDouble()) / 2) * 100 / MLT.profile().height(),
+                                    n[4].toDouble() * 100};
+                            }
+                        }
+                }
+            }
+        }
+        refresh();
+    });
+    connect(m_timelineDock, &TimelineDock::positionChanged, this, [=]() { refresh(); });
+    inspector->addTab(video, tr("Video"));
+
+    // Tab Audio: volume per klip (hanya potongan yang dipilih).
+    auto audioPage = new QWidget(inspector);
+    auto audioForm = new QFormLayout(audioPage);
+    auto volume = new QSlider(Qt::Horizontal, audioPage);
+    volume->setRange(-60, 12);
+    volume->setValue(0);
+    volume->setToolTip(tr("Volume of the selected clip only, in dB"));
+    auto volumeText = new QLabel("0 dB", audioPage);
+    auto volumeRow = new QHBoxLayout;
+    volumeRow->addWidget(volume);
+    volumeRow->addWidget(volumeText);
+    audioForm->addRow(tr("Volume"), volumeRow);
+    connect(volume, &QSlider::valueChanged, this, [=, this](int db) {
+        volumeText->setText(QString("%1 dB").arg(db));
+        gasFilter("gasVolume", "volume", {{"level", QString::number(db)}});
+    });
+    inspector->addTab(audioPage, tr("Audio"));
+    detail->setWidget(inspector);
 
     QTimer::singleShot(100, this, [this, library, detail]() {
         applyGasLayout();

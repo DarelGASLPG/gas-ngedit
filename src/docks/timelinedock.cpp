@@ -425,12 +425,18 @@ TimelineDock::TimelineDock(QWidget *parent)
     toolbar->addSeparator();
     toolbar->addAction(tr("Volume"), this, []() { MAIN.addClipFilter("audioGain", true); });
     toolbar->addAction(tr("Color"), this, [this]() {
-        const auto color = QColorDialog::getColor(
-            QColor(QSettings().value("timeline/clipColor", "#23698c").toString()), this);
+        const int track = currentTrack();
+        if (track < 0)
+            return;
+        auto colors = QSettings().value("timeline/trackColors").toStringList();
+        while (colors.size() <= track)
+            colors << QString();
+        const auto color = QColorDialog::getColor(QColor(colors[track]), this);
         if (!color.isValid())
             return;
-        QSettings().setValue("timeline/clipColor", color.name());
-        m_quickView.rootContext()->setContextProperty("gasClipColor", color.name());
+        colors[track] = color.name();
+        QSettings().setValue("timeline/trackColors", colors);
+        m_quickView.rootContext()->setContextProperty("gasTrackColors", colors);
     });
     auto more = toolbar->addAction(tr("More"));
     more->setCheckable(true);
@@ -5179,7 +5185,7 @@ void TimelineDock::load(bool force)
         sourcePath.cd("timeline");
         m_quickView.setFocusPolicy(isFloating() ? Qt::NoFocus : Qt::StrongFocus);
         m_quickView.rootContext()->setContextProperty(
-            "gasClipColor", QSettings().value("timeline/clipColor", "").toString());
+            "gasTrackColors", QSettings().value("timeline/trackColors").toStringList());
         m_quickView.setSource(QUrl::fromLocalFile(sourcePath.filePath("timeline.qml")));
         if (force && Settings.timelineShowWaveforms())
             m_model.reload();
