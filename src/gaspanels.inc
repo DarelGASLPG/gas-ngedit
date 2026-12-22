@@ -15,36 +15,537 @@ std::unique_ptr<Mlt::Producer> MainWindow::gasClip()
     return nullptr;
 }
 
-// Ambil filter bertanda `tag` pada klip; buat baru bila belum ada.
+// Pasang atau ubah filter bertanda `tag` pada klip terpilih. Selalu lewat undo stack,
+// sehingga Ctrl+Z mengembalikan keadaan sebelumnya (termasuk menghapus filter yang baru dibuat).
 void MainWindow::gasFilter(const char *tag,
                            const char *service,
                            const QList<QPair<QByteArray, QString>> &values)
 {
-    auto clip = gasClip();
-    if (!clip)
+    if (m_timelineDock->selection().isEmpty())
+        m_timelineDock->selectClipUnderPlayhead();
+    const Gas::ClipRef ref = Gas::selectedClip();
+    if (!ref.isValid()) {
+        showStatusMessage(tr("Select a clip on the timeline first"));
         return;
-    std::unique_ptr<Mlt::Filter> filter;
-    for (int i = 0; i < clip->filter_count() && !filter; i++) {
-        std::unique_ptr<Mlt::Filter> f(clip->filter(i));
-        if (f && qstrcmp(f->get("shotcut:filter"), tag) == 0)
-            filter = std::move(f);
     }
-    const bool isNew = !filter;
-    if (isNew) {
-        filter = std::make_unique<Mlt::Filter>(MLT.profile(), service);
-        if (!filter->is_valid()) {
-            showStatusMessage("Efek ini tidak tersedia");
-            return;
-        }
-        filter->set("shotcut:filter", tag);
+    Mlt::Filter probe(MLT.profile(), service);
+    if (!probe.is_valid()) {
+        showStatusMessage(tr("This effect is not available"));
+        return;
     }
-    for (const auto &v : values)
-        filter->set(v.first.constData(), v.second.toUtf8().constData());
-    if (isNew)
-        clip->attach(*filter);
-    setWindowModified(true);
-    MLT.refreshConsumer();
+    QStringList names;
+    Gas::Props after;
+    for (const auto &v : values) {
+        names << QString::fromUtf8(v.first);
+        after << qMakePair(QString::fromUtf8(v.first), v.second);
+    }
+    if (after.isEmpty()) {
+        names << "gas:on";
+        after << qMakePair(QString("gas:on"), QString("1"));
+    }
+    const Gas::Props before = Gas::readFilter(ref, QString::fromUtf8(tag), names);
+    Gas::push(new Gas::FilterCommand(ref, QString::fromUtf8(tag), QString::fromUtf8(service),
+                                     before, after, tr("Apply effect")));
 }
+
+
+#include "gastr.h"
+#include <QCryptographicHash>
+#include <QSet>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QButtonGroup>
+#include <QContextMenuEvent>
+#include <QMenu>
+#include <QKeyEvent>
+#include <QEnterEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+
+// Kartu dengan pratinjau animasi: bergerak saat kursor di atasnya (transisi, gaya caption).
+class GasPreviewCard : public QWidget
+{
+public:
+    std::function<void()> onClick;
+    std::function<void(const QPoint &)> onContext;
+    std::function<void(QPainter &, const QRect &, double)> paintFn;
+
+    GasPreviewCard(const QString &label, QWidget *parent = nullptr)
+        : QWidget(parent)
+        , m_label(label)
+    {
+        setFixedSize(112, 98);
+        setCursor(Qt::PointingHandCursor);
+        m_timer.setInterval(40);
+        QObject::connect(&m_timer, &QTimer::timeout, this, [this]() {
+            m_t += 0.045;
+            if (m_t > 1.5)
+                m_t = 0;
+            update();
+        });
+    }
+
+protected:
+    void enterEvent(QEnterEvent *) override
+    {
+        m_hover = true;
+        m_t = 0;
+        m_timer.start();
+        update();
+    }
+    void leaveEvent(QEvent *) override
+    {
+        m_hover = false;
+        m_timer.stop();
+        m_t = 1.0;
+        update();
+    }
+    void contextMenuEvent(QContextMenuEvent *e) override
+    {
+        if (onContext)
+            onContext(e->globalPos());
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint()) && onClick)
+            onClick();
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_hover ? QColor("#2f2640") : QColor("#232328"));
+        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 9, 9);
+        const QRect box(6, 6, width() - 12, 60);
+        p.save();
+        QPainterPath clip;
+        clip.addRoundedRect(box, 6, 6);
+        p.setClipPath(clip);
+        if (paintFn)
+            paintFn(p, box, qMin(1.0, m_t));
+        p.restore();
+        p.setPen(m_hover ? QColor("#c9a3ff") : QColor("#d8d8de"));
+        QFont f = font();
+        f.setPixelSize(11);
+        p.setFont(f);
+        p.drawText(QRect(2, 68, width() - 4, 28), Qt::AlignCenter | Qt::TextWordWrap, m_label);
+    }
+
+private:
+    QString m_label;
+    QTimer m_timer;
+    double m_t = 1.0;
+    bool m_hover = false;
+};
+
+// Gaya teks di timeline: pratinjau "Aa" dan properti filter teks (qtext).
+struct GasTextStyle
+{
+    const char *name;
+    const char *fg;
+    const char *bg;
+    const char *outlineColor;
+    int outline;
+    int weight;
+    int size;
+    const char *geometry;
+    const char *halign;
+    const char *family;
+};
+
+static void gasPaintSample(QPainter &p, const QRect &box, const GasTextStyle &style, double t)
+{
+    QLinearGradient bg(box.topLeft(), box.bottomRight());
+    bg.setColorAt(0, QColor("#4a4458"));
+    bg.setColorAt(1, QColor("#1e1c26"));
+    p.fillRect(box, bg);
+    QFont f(style.family);
+    f.setPixelSize(int(18 + style.size / 8));
+    f.setWeight(QFont::Weight(qMin(style.weight, 900)));
+    const QString sample = "Aa";
+    QFontMetrics fm(f);
+    const QPointF pos(box.center().x() - fm.horizontalAdvance(sample) / 2.0, box.center().y() + fm.ascent() / 2.0 - 2);
+    if (QColor(style.bg).alpha() > 0)
+        p.fillRect(QRectF(pos.x() - 8, pos.y() - fm.ascent() - 2, fm.horizontalAdvance(sample) + 16, fm.height() + 2),
+                   QColor(style.bg));
+    QPainterPath path;
+    path.addText(pos, f, sample);
+    p.setOpacity(0.4 + 0.6 * qMin(1.0, t * 1.4));
+    if (style.outline > 0) {
+        p.setPen(QPen(QColor(style.outlineColor), qMin(5, style.outline) * 0.9, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        p.drawPath(path);
+    }
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(style.fg));
+    p.drawPath(path);
+}
+
+struct GasCaptionStyle
+{
+    const char *name;
+    const char *fg;
+    const char *bg;
+    const char *outlineColor;
+    int outline;
+    int weight;
+    double scale;
+    const char *geometry;
+    const char *valign;
+};
+
+// ---- Favorit dan "terakhir dipakai" (disimpan di pengaturan)
+static QStringList gasFavorites()
+{
+    return QSettings().value("gas/favorites").toStringList();
+}
+static void gasToggleFavorite(const QString &key)
+{
+    QStringList list = gasFavorites();
+    if (list.contains(key))
+        list.removeAll(key);
+    else
+        list.prepend(key);
+    QSettings().setValue("gas/favorites", list);
+}
+static QStringList gasRecents()
+{
+    return QSettings().value("gas/recent").toStringList();
+}
+static void gasPushRecent(const QString &key)
+{
+    QStringList list = gasRecents();
+    list.removeAll(key);
+    list.prepend(key);
+    while (list.size() > 10)
+        list.removeLast();
+    QSettings().setValue("gas/recent", list);
+}
+
+// ---- Pencarian cepat (Ctrl+K)
+struct GasPaletteEntry
+{
+    QString title;
+    QString detail;
+    QString shortcut;
+    int rank = 2; // 0 favorit, 1 terakhir dipakai, 2 lainnya
+    std::function<void()> run;
+};
+
+class GasPalette : public QDialog
+{
+public:
+    GasPalette(const QList<GasPaletteEntry> &entries, QWidget *parent)
+        : QDialog(parent, Qt::Popup | Qt::FramelessWindowHint)
+        , m_entries(entries)
+    {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setMinimumWidth(560);
+        setStyleSheet("GasPalette, QDialog { background:#1f1f25; border:1px solid #3d3452; border-radius:12px; }"
+                      "QLineEdit { background:#2a2a31; border:1px solid #3a3347; border-radius:8px;"
+                      " padding:9px 12px; font-size:14px; color:#f0f0f5; }"
+                      "QLineEdit:focus { border-color:#8b5cf6; }"
+                      "QListWidget { background:transparent; border:none; outline:0; }"
+                      "QListWidget::item { border-radius:7px; padding:0; }"
+                      "QListWidget::item:selected { background:#33294a; }"
+                      "QListWidget::item:hover { background:#2a2535; }");
+        auto layout = new QVBoxLayout(this);
+        layout->setContentsMargins(12, 12, 12, 12);
+        layout->setSpacing(8);
+        m_edit = new QLineEdit(this);
+        m_edit->setPlaceholderText(T("Type a feature, effect or setting..."));
+        m_list = new QListWidget(this);
+        m_list->setMinimumHeight(320);
+        layout->addWidget(m_edit);
+        layout->addWidget(m_list, 1);
+        m_edit->installEventFilter(this);
+        QObject::connect(m_edit, &QLineEdit::textChanged, this, [this]() { refill(); });
+        QObject::connect(m_edit, &QLineEdit::returnPressed, this, [this]() { runCurrent(); });
+        QObject::connect(m_list, &QListWidget::itemClicked, this, [this]() { runCurrent(); });
+        refill();
+        m_edit->setFocus();
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_edit && event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent *>(event)->key();
+            if (key == Qt::Key_Down || key == Qt::Key_Up) {
+                const int count = m_list->count();
+                if (count > 0) {
+                    int row = m_list->currentRow() + (key == Qt::Key_Down ? 1 : -1);
+                    row = qBound(0, row, count - 1);
+                    m_list->setCurrentRow(row);
+                }
+                return true;
+            }
+        }
+        return QDialog::eventFilter(watched, event);
+    }
+
+private:
+    void refill()
+    {
+        const QStringList tokens = m_edit->text().simplified().toLower().split(' ', Qt::SkipEmptyParts);
+        struct Hit
+        {
+            int score;
+            int index;
+        };
+        QList<Hit> hits;
+        for (int i = 0; i < m_entries.size(); ++i) {
+            const auto &entry = m_entries[i];
+            const QString hay = (entry.title + ' ' + entry.detail).toLower();
+            bool all = true;
+            int score = entry.rank * 10;
+            for (const auto &token : tokens) {
+                const int pos = hay.indexOf(token);
+                if (pos < 0) {
+                    all = false;
+                    break;
+                }
+                if (entry.title.toLower().startsWith(token))
+                    score -= 5;
+                else if (pos > 0)
+                    score += 2;
+            }
+            if (all)
+                hits.append({score, i});
+        }
+        std::stable_sort(hits.begin(), hits.end(), [this](const Hit &a, const Hit &b) {
+            if (a.score != b.score)
+                return a.score < b.score;
+            return m_entries[a.index].title.localeAwareCompare(m_entries[b.index].title) < 0;
+        });
+        m_list->clear();
+        m_shown.clear();
+        for (int n = 0; n < hits.size() && n < 60; ++n) {
+            const auto &entry = m_entries[hits[n].index];
+            auto row = new QWidget;
+            auto rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(10, 6, 10, 6);
+            const QString star = entry.rank == 0 ? QString::fromUtf8("\xe2\x98\x85 ") : QString();
+            auto title = new QLabel(QString("%1<span style='color:#f0f0f5;'>%2</span> "
+                                            "<span style='color:#8e8e98;'>%3</span>")
+                                        .arg(star.isEmpty() ? QString() : "<span style='color:#c9a3ff;'>" + star + "</span>",
+                                             entry.title.toHtmlEscaped(),
+                                             entry.detail.toHtmlEscaped()),
+                                    row);
+            title->setTextFormat(Qt::RichText);
+            rowLayout->addWidget(title, 1);
+            if (!entry.shortcut.isEmpty()) {
+                auto keys = new QLabel(entry.shortcut, row);
+                keys->setStyleSheet("color:#9a9aa6; background:#2a2a31; border-radius:4px; padding:1px 6px;");
+                rowLayout->addWidget(keys);
+            }
+            auto item = new QListWidgetItem(m_list);
+            item->setSizeHint(QSize(0, 34));
+            m_list->setItemWidget(item, row);
+            m_shown.append(hits[n].index);
+        }
+        if (m_list->count() > 0)
+            m_list->setCurrentRow(0);
+    }
+    void runCurrent()
+    {
+        const int row = m_list->currentRow();
+        if (row < 0 || row >= m_shown.size())
+            return;
+        const auto run = m_entries[m_shown[row]].run;
+        close();
+        if (run)
+            QTimer::singleShot(0, qApp, run);
+    }
+
+    QList<GasPaletteEntry> m_entries;
+    QList<int> m_shown;
+    QLineEdit *m_edit = nullptr;
+    QListWidget *m_list = nullptr;
+};
+
+void MainWindow::showGasPalette()
+{
+    const QStringList favorites = gasFavorites();
+    const QStringList recents = gasRecents();
+    QList<GasPaletteEntry> entries;
+    QSet<QString> seen;
+    for (const auto &command : gasCommands) {
+        GasPaletteEntry entry;
+        entry.title = command.label;
+        entry.detail = QCoreApplication::translate("Gas", command.section.toUtf8().constData());
+        entry.rank = favorites.contains(command.key) ? 0 : (recents.contains(command.key) ? 1 : 2);
+        entry.run = command.run;
+        entries.append(entry);
+        seen.insert(command.label.toLower());
+    }
+    for (QAction *action : findChildren<QAction *>()) {
+        if (action->isSeparator() || action->menu() || !action->isEnabled())
+            continue;
+        QString text = action->text();
+        text.remove('&');
+        if (text.endsWith("...") || text.endsWith(QChar(0x2026)))
+            text.chop(text.endsWith("...") ? 3 : 1);
+        text = text.simplified();
+        if (text.isEmpty() || text.size() > 60 || seen.contains(text.toLower()))
+            continue;
+        seen.insert(text.toLower());
+        GasPaletteEntry entry;
+        entry.title = text;
+        entry.detail = T("Action");
+        entry.shortcut = action->shortcut().toString(QKeySequence::NativeText);
+        entry.run = [action]() { action->trigger(); };
+        entries.append(entry);
+    }
+    auto palette = new GasPalette(entries, this);
+    palette->adjustSize();
+    const QPoint center = mapToGlobal(QPoint(width() / 2, 110));
+    palette->move(center.x() - palette->width() / 2, center.y());
+    palette->show();
+}
+
+
+// ---- Riwayat versi: snapshot proyek berkala di folder data aplikasi.
+static QString gasVersionsDir(const QString &projectFile)
+{
+    const QString key = projectFile.isEmpty() ? QStringLiteral("untitled") : projectFile;
+    const QString id = QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex().left(12));
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/versions/" + id;
+}
+
+void MainWindow::doVersionSnapshot()
+{
+    QMutexLocker locker(&m_autosaveMutex);
+    const QString dir = gasVersionsDir(m_currentFile);
+    QDir().mkpath(dir);
+    const QString path = dir + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".mlt";
+    if (!saveXML(path, false /* without relative paths */)) {
+        LOG_ERROR() << "failed to write version snapshot" << path;
+        return;
+    }
+    QDir d(dir);
+    QStringList files = d.entryList({"*.mlt"}, QDir::Files, QDir::Name);
+    while (files.size() > 25)
+        QFile::remove(d.filePath(files.takeFirst()));
+}
+
+void MainWindow::showGasVersions()
+{
+    const QString dirPath = gasVersionsDir(m_currentFile);
+    QDialog dialog(this);
+    dialog.setWindowTitle(T("Version history"));
+    dialog.setMinimumSize(460, 380);
+    auto layout = new QVBoxLayout(&dialog);
+    auto info = new QLabel(T("Snapshots of this project are saved automatically while you edit. "
+                             "Opening one loads it as a separate copy; your current project is not changed."),
+                           &dialog);
+    info->setWordWrap(true);
+    info->setStyleSheet("color:#8e8e98;");
+    layout->addWidget(info);
+    auto list = new QListWidget(&dialog);
+    layout->addWidget(list, 1);
+    auto fill = [list, dirPath]() {
+        list->clear();
+        QDir d(dirPath);
+        const QStringList files = d.entryList({"*.mlt"}, QDir::Files, QDir::Name | QDir::Reversed);
+        for (const auto &name : files) {
+            const QDateTime time = QDateTime::fromString(QFileInfo(name).completeBaseName(), "yyyyMMdd-HHmmss");
+            const double kb = QFileInfo(d.filePath(name)).size() / 1024.0;
+            auto item = new QListWidgetItem(QString("%1    %2 KB")
+                                                .arg(QLocale().toString(time, QLocale::LongFormat))
+                                                .arg(kb, 0, 'f', 0),
+                                            list);
+            item->setData(Qt::UserRole, d.filePath(name));
+        }
+    };
+    fill();
+    if (list->count() == 0) {
+        auto none = new QLabel(T("No versions yet. The first snapshot is saved after you start editing."), &dialog);
+        none->setStyleSheet("color:#8e8e98;");
+        layout->addWidget(none);
+    }
+    auto buttons = new QHBoxLayout;
+    auto openButton = new QPushButton(T("Open this version"), &dialog);
+    auto clearButton = new QPushButton(T("Delete all versions"), &dialog);
+    auto closeButton = new QPushButton(T("Close"), &dialog);
+    buttons->addWidget(clearButton);
+    buttons->addStretch(1);
+    buttons->addWidget(openButton);
+    buttons->addWidget(closeButton);
+    layout->addLayout(buttons);
+    QString chosen;
+    connect(openButton, &QPushButton::clicked, &dialog, [&]() {
+        if (auto item = list->currentItem()) {
+            chosen = item->data(Qt::UserRole).toString();
+            dialog.accept();
+        }
+    });
+    connect(list, &QListWidget::itemDoubleClicked, openButton, &QPushButton::click);
+    connect(clearButton, &QPushButton::clicked, &dialog, [&]() {
+        if (QMessageBox::question(&dialog, T("Version history"), T("Delete all saved versions of this project?"))
+            == QMessageBox::Yes) {
+            QDir(dirPath).removeRecursively();
+            fill();
+        }
+    });
+    connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+    if (dialog.exec() == QDialog::Accepted && !chosen.isEmpty())
+        open(chosen);
+}
+
+// Media list whose items can be dragged onto the timeline as plain file URLs.
+class GasMediaList : public QListWidget
+{
+public:
+    using QListWidget::QListWidget;
+    // Geser kursor di atas thumbnail untuk menelusuri isi media (seperti skimming di CapCut).
+    std::function<void(QListWidgetItem *, double)> onHover;
+    std::function<void(QListWidgetItem *)> onHoverEnd;
+
+protected:
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        QListWidget::mouseMoveEvent(e);
+        if (e->buttons() != Qt::NoButton)
+            return;
+        auto item = itemAt(e->position().toPoint());
+        if (item != m_hovered) {
+            if (m_hovered && onHoverEnd)
+                onHoverEnd(m_hovered);
+            m_hovered = item;
+        }
+        if (item && onHover) {
+            const QRect r = visualItemRect(item);
+            onHover(item, qBound(0.0, (e->position().x() - r.left()) / qMax(1, r.width()), 1.0));
+        }
+    }
+    void leaveEvent(QEvent *e) override
+    {
+        QListWidget::leaveEvent(e);
+        if (m_hovered && onHoverEnd)
+            onHoverEnd(m_hovered);
+        m_hovered = nullptr;
+    }
+    QMimeData *mimeData(const QList<QListWidgetItem *> &items) const override
+    {
+        QList<QUrl> urls;
+        for (auto item : items) {
+            const QString file = item->data(Qt::UserRole).toString();
+            if (!file.isEmpty())
+                urls << QUrl::fromLocalFile(file);
+        }
+        if (urls.isEmpty())
+            return nullptr;
+        auto data = new QMimeData;
+        data->setUrls(urls);
+        return data;
+    }
+
+private:
+    QListWidgetItem *m_hovered = nullptr;
+};
 
 void MainWindow::setupGasPanels()
 {
@@ -54,9 +555,17 @@ void MainWindow::setupGasPanels()
         return dock;
     };
 
-    auto library = makeDock("Pustaka", "gasLibraryDock");
+    auto library = makeDock(T("Library"), "gasLibraryDock");
     auto tabs = new QTabWidget(library);
-    library->setWidget(tabs);
+    tabs->tabBar()->hide();
+    auto container = new QWidget(library);
+    auto containerLayout = new QVBoxLayout(container);
+    containerLayout->setContentsMargins(0, 0, 0, 0);
+    containerLayout->setSpacing(0);
+    auto tabBarHolder = new QWidget(container);
+    containerLayout->addWidget(tabBarHolder);
+    containerLayout->addWidget(tabs, 1);
+    library->setWidget(container);
     library->setTitleBarWidget(new QWidget(library));
 
     auto page = [tabs](const QString &title) {
@@ -69,40 +578,314 @@ void MainWindow::setupGasPanels()
         tabs->addTab(list, title);
         return list;
     };
-    auto card = [](QListWidget *list, const QString &text, std::function<void()> run) {
+    // Daftar perintah: dipakai kartu pustaka, pencarian cepat (Ctrl+K), dan tab Favorit.
+    gasCommands.clear();
+    auto showFavoriteMenu = [this](const QString &key, const QPoint &pos) {
+        QMenu menu;
+        const bool favorite = gasFavorites().contains(key);
+        auto toggle = menu.addAction(favorite ? T("Remove from favorites") : T("Add to favorites"));
+        if (menu.exec(pos) == toggle) {
+            gasToggleFavorite(key);
+            if (gasRefreshFavorites)
+                gasRefreshFavorites();
+        }
+    };
+    auto registerCommand = [this](const QString &section, const QString &label, std::function<void()> run) {
+        const QString key = section + "|" + label;
+        std::function<void()> wrapped = [this, key, run]() {
+            run();
+            gasPushRecent(key);
+            if (gasRefreshFavorites)
+                gasRefreshFavorites();
+        };
+        gasCommands.append({key, section, label, wrapped});
+        return std::make_pair(key, wrapped);
+    };
+    auto card = [tabs, registerCommand, showFavoriteMenu](QListWidget *list, const QString &text,
+                                                          std::function<void()> run) {
+        const QString section = tabs->tabText(tabs->indexOf(list)).mid(2);
+        const auto registered = registerCommand(section, text, run);
         auto button = new QPushButton(text);
         button->setStyleSheet("QPushButton { margin: 4px; padding: 4px; }");
-        QObject::connect(button, &QPushButton::clicked, button, run);
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(button, &QPushButton::clicked, button, registered.second);
+        const QString key = registered.first;
+        QObject::connect(button, &QWidget::customContextMenuRequested, button,
+                         [button, key, showFavoriteMenu](const QPoint &pos) {
+                             showFavoriteMenu(key, button->mapToGlobal(pos));
+                         });
         auto item = new QListWidgetItem(list);
         item->setSizeHint(QSize(100, 72));
         list->setItemWidget(item, button);
         return button;
     };
 
-    auto media = page("▶ Media");
-    card(media, "＋ Impor", [this, media, card]() {
-        const auto files = QFileDialog::getOpenFileNames(this, "Impor", Settings.openPath());
-        for (const auto &file : files) {
-            card(media, QFileInfo(file).completeBaseName().left(14), [this, file]() {
-                Mlt::Producer p(MLT.profile(), file.toUtf8().constData());
-                if (!p.is_valid())
-                    return;
-                if (m_timelineDock->model()->trackList().isEmpty())
-                    m_timelineDock->addVideoTrack();
-                undoStack()->push(
-                    new Timeline::AppendCommand(*m_timelineDock->model(), 0, MLT.XML(&p)));
-            })->setToolTip(file + "\nKlik untuk menambahkan ke timeline");
+    // Media library: thumbnails, remembered between sessions, double-click to add to the timeline.
+    auto mediaPage = new QWidget(tabs);
+    auto mediaLayout = new QVBoxLayout(mediaPage);
+    mediaLayout->setContentsMargins(8, 8, 8, 0);
+    mediaLayout->setSpacing(6);
+    auto media = new GasMediaList(mediaPage);
+    media->setViewMode(QListView::IconMode);
+    media->setResizeMode(QListView::Adjust);
+    media->setMovement(QListView::Static);
+    media->setWordWrap(true);
+    media->setDragEnabled(true);
+    media->setDragDropMode(QAbstractItemView::DragOnly);
+    tabs->addTab(mediaPage, "▶ Media");
+    media->setGridSize(QSize(118, 96));
+    media->setIconSize(QSize(104, 58));
+    media->setSpacing(4);
+    media->setContextMenuPolicy(Qt::CustomContextMenu);
+    media->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    media->setToolTip(QString());
+
+    auto importRow = new QHBoxLayout;
+    importRow->setSpacing(6);
+    auto importButton = new QPushButton(T("＋ Import"), mediaPage);
+    importButton->setCursor(Qt::PointingHandCursor);
+    importButton->setStyleSheet("QPushButton { background:#8b5cf6; color:#fff; border:none; border-radius:7px;"
+                                " padding:6px 14px; font-weight:600; }"
+                                "QPushButton:hover { background:#9d75f8; }");
+    auto searchBox = new QLineEdit(mediaPage);
+    searchBox->setPlaceholderText(T("Search media"));
+    searchBox->setClearButtonEnabled(true);
+    importRow->addWidget(importButton);
+    importRow->addWidget(searchBox, 1);
+    mediaLayout->addLayout(importRow);
+    mediaLayout->addWidget(media, 1);
+    connect(searchBox, &QLineEdit::textChanged, media, [media](const QString &text) {
+        for (int r = 0; r < media->count(); ++r) {
+            const auto item = media->item(r);
+            const QString name = QFileInfo(item->data(Qt::UserRole).toString()).completeBaseName();
+            item->setHidden(!text.isEmpty() && !name.contains(text, Qt::CaseInsensitive));
         }
+    });
+    auto hint = new QLabel(T("Click Import to add videos, photos, or audio.\n"
+                             "Double-click a media item to put it on the timeline."), media);
+    hint->setWordWrap(true);
+    hint->setAlignment(Qt::AlignCenter);
+    hint->setStyleSheet("color:#8e8e98;");
+    hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+    auto thumbQueue = std::make_shared<QStringList>();
+    auto thumbTimer = new QTimer(media);
+    thumbTimer->setInterval(40);
+    auto thumbPath = [](const QString &file) {
+        const auto key = QCryptographicHash::hash(file.toUtf8(), QCryptographicHash::Md5).toHex();
+        return Settings.appDataLocation() + "/libthumbs/" + QString::fromLatin1(key) + ".jpg";
+    };
+    auto findItem = [media](const QString &file) -> QListWidgetItem * {
+        for (int r = 0; r < media->count(); ++r)
+            if (media->item(r)->data(Qt::UserRole).toString() == file)
+                return media->item(r);
+        return nullptr;
+    };
+    // One thumbnail per tick keeps the interface responsive, even with a long list.
+    connect(thumbTimer, &QTimer::timeout, media, [thumbQueue, thumbTimer, thumbPath, findItem]() {
+        if (thumbQueue->isEmpty()) {
+            thumbTimer->stop();
+            return;
+        }
+        const QString file = thumbQueue->takeFirst();
+        auto item = findItem(file);
+        if (!item)
+            return;
+        QPixmap pix(thumbPath(file));
+        QString info;
+        if (pix.isNull()) {
+            Mlt::Producer p(MLT.profile(), file.toUtf8().constData());
+            if (p.is_valid()) {
+                const int length = p.get_length();
+                const bool still = length > 100000;
+                const int frame = still ? 0 : qMin(length - 1, qRound(MLT.profile().fps()));
+                QImage img = MLT.image(p, frame, 208, 116);
+                if (!img.isNull()) {
+                    pix = QPixmap::fromImage(img);
+                    QDir().mkpath(QFileInfo(thumbPath(file)).absolutePath());
+                    pix.save(thumbPath(file), "JPG", 80);
+                }
+                if (!still) {
+                    const int secs = qRound(length / MLT.profile().fps());
+                    info = QStringLiteral("%1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QLatin1Char('0'));
+                }
+            }
+        }
+        if (!pix.isNull())
+            item->setIcon(QIcon(pix.scaled(208, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        if (!info.isEmpty())
+            item->setText(item->data(Qt::UserRole + 1).toString() + "\n" + info);
+    });
+
+    // Skimming: bingkai dibuat sesuai posisi kursor, disimpan di memori, dan dibatasi 8 posisi per media.
+    media->viewport()->setMouseTracking(true);
+    media->setMouseTracking(true);
+    struct SkimState
+    {
+        QString file;
+        std::shared_ptr<Mlt::Producer> producer;
+        QHash<QString, QPixmap> cache;
+        int lastBucket = -1;
+        int length = 0;
+    };
+    auto skim = std::make_shared<SkimState>();
+    media->onHover = [skim](QListWidgetItem *item, double fraction) {
+        if (!QSettings().value("gas/hoverPreview", true).toBool())
+            return;
+        const QString file = item->data(Qt::UserRole).toString();
+        if (file.isEmpty())
+            return;
+        if (skim->file != file) {
+            skim->file = file;
+            skim->producer.reset();
+            skim->lastBucket = -1;
+            skim->length = 0;
+        }
+        const int bucket = qBound(0, int(fraction * 8), 7);
+        if (bucket == skim->lastBucket)
+            return;
+        skim->lastBucket = bucket;
+        const QString key = file + "|" + QString::number(bucket);
+        if (!skim->cache.contains(key)) {
+            if (!skim->producer) {
+                skim->producer.reset(new Mlt::Producer(MLT.profile(), file.toUtf8().constData()));
+                skim->length = skim->producer->is_valid() ? skim->producer->get_length() : 0;
+            }
+            if (!skim->producer->is_valid() || skim->length <= 1 || skim->length > 100000)
+                return; // foto atau file tak terbaca: tidak ada yang ditelusuri
+            const int frame = bucket * (skim->length - 1) / 7;
+            const QImage img = MLT.image(*skim->producer, frame, 208, 116);
+            if (img.isNull())
+                return;
+            if (skim->cache.size() > 160)
+                skim->cache.clear();
+            skim->cache.insert(key, QPixmap::fromImage(img));
+        }
+        item->setIcon(QIcon(skim->cache.value(key)));
+    };
+    media->onHoverEnd = [skim, thumbPath](QListWidgetItem *item) {
+        const QString file = item->data(Qt::UserRole).toString();
+        QPixmap pix(thumbPath(file));
+        if (!pix.isNull())
+            item->setIcon(QIcon(pix.scaled(208, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        skim->lastBucket = -1;
+        skim->producer.reset();
+    };
+
+    auto saveLibrary = [media]() {
+        QStringList files;
+        for (int r = 0; r < media->count(); ++r) {
+            const QString file = media->item(r)->data(Qt::UserRole).toString();
+            if (!file.isEmpty())
+                files << file;
+        }
+        QSettings().setValue("gas/library", files);
+    };
+    auto updateHint = [media, hint]() {
+        hint->setVisible(media->count() == 0);
+        hint->setGeometry(16, 60, qMax(40, media->width() - 32), 80);
+    };
+    auto addMedia = [media, thumbQueue, thumbTimer, findItem, updateHint](const QString &file) {
+        if (findItem(file) || !QFileInfo::exists(file))
+            return;
+        const QString name = QFileInfo(file).completeBaseName();
+        auto item = new QListWidgetItem(QFontMetrics(media->font()).elidedText(name, Qt::ElideMiddle, 104), media);
+        item->setData(Qt::UserRole, file);
+        item->setData(Qt::UserRole + 1, item->text());
+        item->setToolTip(QDir::toNativeSeparators(file) + "\nKlik dua kali untuk menambahkan ke timeline");
+        item->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        QPixmap placeholder(104, 58);
+        placeholder.fill(QColor("#2a2a30"));
+        item->setIcon(QIcon(placeholder));
+        thumbQueue->append(file);
+        if (!thumbTimer->isActive())
+            thumbTimer->start();
+        updateHint();
+    };
+    auto addToTimeline = [this](const QString &file) {
+        Mlt::Producer p(MLT.profile(), file.toUtf8().constData());
+        if (!p.is_valid()) {
+            showStatusMessage(tr("Could not open %1").arg(QFileInfo(file).fileName()));
+            return;
+        }
+        if (m_timelineDock->model()->trackList().isEmpty())
+            m_timelineDock->addVideoTrack();
+        undoStack()->push(new Timeline::AppendCommand(*m_timelineDock->model(), 0, MLT.XML(&p)));
+    };
+    gasAddToLibrary = [this, addMedia, saveLibrary](const QString &file) {
+        addMedia(file);
+        saveLibrary();
+        showStatusMessage(T("Added to library"));
+    };
+    connect(importButton, &QPushButton::clicked, media,
+            [this, addMedia, saveLibrary]() {
+                const auto files = QFileDialog::getOpenFileNames(this, "Impor", Settings.openPath());
+                if (files.isEmpty())
+                    return;
+                Settings.setOpenPath(QFileInfo(files.first()).path());
+                for (const auto &file : files)
+                    addMedia(file);
+                saveLibrary();
+            });
+    connect(media, &QListWidget::itemDoubleClicked, media,
+            [addToTimeline](QListWidgetItem *item) { addToTimeline(item->data(Qt::UserRole).toString()); });
+    connect(media, &QListWidget::customContextMenuRequested, media,
+            [media, addToTimeline, saveLibrary, updateHint, this](const QPoint &pos) {
+                auto item = media->itemAt(pos);
+                if (!item)
+                    return;
+                QMenu menu(media);
+                menu.addAction("Tambahkan ke timeline", [item, addToTimeline]() {
+                    addToTimeline(item->data(Qt::UserRole).toString());
+                });
+                menu.addAction("Hapus dari pustaka", [media, saveLibrary, updateHint]() {
+                    qDeleteAll(media->selectedItems());
+                    saveLibrary();
+                    updateHint();
+                });
+                menu.exec(media->viewport()->mapToGlobal(pos));
+            });
+    for (const auto &file : QSettings().value("gas/library").toStringList())
+        addMedia(file);
+    {
+        // Keep the hint centred whenever the list is resized or shown.
+        struct Watcher : QObject
+        {
+            std::function<void()> fn;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Resize || e->type() == QEvent::Show)
+                    fn();
+                return false;
+            }
+        };
+        auto watcher = new Watcher;
+        watcher->setParent(media);
+        watcher->fn = updateHint;
+        media->installEventFilter(watcher);
+    }
+    QTimer::singleShot(0, media, updateHint);
+    connect(media->model(), &QAbstractItemModel::rowsRemoved, media, updateHint);
+
+    connect(tabs, &QTabWidget::currentChanged, tabs, [tabs](int) { Gas::fadeIn(tabs->currentWidget()); });
+    connect(library, &QDockWidget::visibilityChanged, library, [tabs](bool visible) {
+        if (visible)
+            Gas::fadeIn(tabs);
     });
 
     auto audio = page("♪ Audio");
-    card(audio, "Bisukan", [this]() { gasFilter("gasVolume", "volume", {{"level", "-70"}}); });
-    card(audio, "Volume normal", [this]() { gasFilter("gasVolume", "volume", {{"level", "0"}}); });
-    card(audio, "Volume +6 dB", [this]() { gasFilter("gasVolume", "volume", {{"level", "6"}}); });
-    card(audio, "Audio muncul", [this]() {
+    card(audio, T("Mute"), [this]() { gasFilter("gasVolume", "volume", {{"level", "-70"}}); });
+    card(audio, T("Volume 0 dB"), [this]() { gasFilter("gasVolume", "volume", {{"level", "0"}}); });
+    card(audio, T("Boost 6 dB"), [this]() { gasFilter("gasVolume", "volume", {{"level", "6"}}); });
+    card(audio, T("Audio fade in"), [this]() {
         gasFilter("gasAudioIn", "volume", {{"level", "00:00:00.000=-60;00:00:01.000=0"}});
     });
-    card(audio, "Potong bisu", [this]() { cutSilenceInSelection(); });
+    card(audio, T("Cut silence"), [this]() { cutSilenceInSelection(); });
+    card(audio, T("Detect beats"), [this]() { detectBeatsInSelection(); });
+    card(audio, T("Voiceover"), [this]() {
+        if (auto record = Actions["timelineRecordAudioAction"])
+            record->trigger();
+    });
 
     auto addText = [this](const QString &value, const QString &geometry, int size) {
         gasFilter("gasText",
@@ -121,262 +904,365 @@ void MainWindow::setupGasPanels()
     auto rect = [](int y, int height) { return QString("0%/%1%:100%x%2%:100").arg(y).arg(height); };
     Q_UNUSED(w)
     Q_UNUSED(h)
-    auto text = page("T Teks");
-    const QList<QPair<QString, int>> styles{{"Judul", 35}, {"Subjudul", 55}, {"Keterangan", 78}};
-    for (const auto &style : styles) {
-        card(text, style.first, [this, addText, rect, style]() {
+    auto text = page("T Text");
+    text->setGridSize(QSize(122, 108));
+    static const GasTextStyle kTextStyles[] = {
+        {"Title", "#ffffffff", "#00000000", "#ff000000", 4, 800, 120, "0%/35%:100%x18%:100", "center", "Segoe UI"},
+        {"Subtitle", "#ffffffff", "#00000000", "#ff000000", 3, 600, 70, "0%/55%:100%x18%:100", "center", "Segoe UI"},
+        {"Lower third", "#ffffffff", "#ee6d3fd6", "#00000000", 0, 700, 64, "5%/74%:60%x14%:100", "left", "Segoe UI"},
+        {"Neon amethyst", "#ffeadcff", "#00000000", "#ffa66bff", 6, 800, 110, "0%/35%:100%x18%:100", "center", "Segoe UI"},
+        {"Bold yellow", "#ffffdc00", "#00000000", "#ff000000", 6, 900, 120, "0%/35%:100%x18%:100", "center", "Segoe UI"},
+        {"Black box", "#ffffffff", "#cc000000", "#00000000", 0, 700, 70, "0%/78%:100%x14%:100", "center", "Segoe UI"},
+        {"Retro", "#fff7e3b0", "#00000000", "#ff7a3b2e", 5, 900, 110, "0%/35%:100%x18%:100", "center", "Georgia"},
+        {"Minimal", "#ffffffff", "#00000000", "#88000000", 1, 400, 60, "0%/80%:100%x12%:100", "center", "Segoe UI"},
+    };
+    for (const auto &style : kTextStyles) {
+        auto previewCard = new GasPreviewCard(QCoreApplication::translate("Gas", style.name), text);
+        previewCard->paintFn = [&style](QPainter &p, const QRect &box, double t) { gasPaintSample(p, box, style, t); };
+        const auto registered = registerCommand("Text", QCoreApplication::translate("Gas", style.name),
+                                                [this, &style]() {
             bool ok = false;
-            const auto value = QInputDialog::getText(this, style.first, "Teks",
-                                                     QLineEdit::Normal, style.first, &ok);
-            if (ok)
-                addText(value, rect(style.second, 18), style.second == 35 ? 120 : 70);
+            const QString name = QCoreApplication::translate("Gas", style.name);
+            const auto value = QInputDialog::getText(this, name, T("Text"), QLineEdit::Normal, name, &ok);
+            if (!ok)
+                return;
+            gasFilter("gasText",
+                      "qtext",
+                      {{"argument", value},
+                       {"geometry", style.geometry},
+                       {"size", QString::number(style.size)},
+                       {"family", style.family},
+                       {"weight", QString::number(style.weight)},
+                       {"fgcolour", style.fg},
+                       {"bgcolour", style.bg},
+                       {"olcolour", style.outlineColor},
+                       {"outline", QString::number(style.outline)},
+                       {"pad", QString::number(style.bg[1] == '0' && style.bg[2] == '0' ? 0 : 24)},
+                       {"halign", style.halign},
+                       {"valign", "middle"}});
         });
+        previewCard->onClick = registered.second;
+        const QString key = registered.first;
+        previewCard->onContext = [key, showFavoriteMenu](const QPoint &pos) { showFavoriteMenu(key, pos); };
+        auto item = new QListWidgetItem(text);
+        item->setSizeHint(QSize(118, 104));
+        text->setItemWidget(item, previewCard);
     }
 
-    auto stickers = page("☺ Stiker");
+    // Gaya caption (subtitle yang dibakar ke video): pratinjau "Aa" per gaya, klik untuk menerapkan.
+    auto captions = page("❝ Captions");
+    captions->setGridSize(QSize(122, 108));
+    static const GasCaptionStyle kCaptionStyles[] = {
+        {"Classic", "#ffffffff", "#00000000", "#ff000000", 3, 700, 1.0, "10%/78%:80%x18%", "bottom"},
+        {"Black box", "#ffffffff", "#cc000000", "#00000000", 0, 700, 1.0, "10%/78%:80%x18%", "bottom"},
+        {"Bold yellow", "#ffffdc00", "#00000000", "#ff000000", 5, 900, 1.15, "10%/78%:80%x18%", "bottom"},
+        {"Amethyst neon", "#ffeadcff", "#00000000", "#ffa66bff", 5, 800, 1.1, "10%/78%:80%x18%", "bottom"},
+        {"Minimal", "#ffffffff", "#00000000", "#88000000", 1, 400, 0.85, "10%/82%:80%x14%", "bottom"},
+        {"Big center", "#ffffffff", "#00000000", "#ff000000", 6, 900, 1.6, "8%/35%:84%x30%", "middle"},
+    };
+    auto applyCaption = [this](const GasCaptionStyle &style) {
+        Mlt::Producer *multitrack = this->multitrack();
+        if (!multitrack || !multitrack->is_valid())
+            return;
+        QByteArray feedName;
+        Mlt::Filter *existing = nullptr;
+        for (int i = 0; i < multitrack->filter_count(); ++i) {
+            Mlt::Filter *f = multitrack->filter(i);
+            if (f && f->is_valid()) {
+                const QString service = f->get("mlt_service");
+                if (service == "subtitle" && !existing) {
+                    existing = f;
+                    continue;
+                }
+                if (service == "subtitle_feed" && feedName.isEmpty() && f->get("feed"))
+                    feedName = f->get("feed");
+            }
+            delete f;
+        }
+        if (!existing && feedName.isEmpty()) {
+            QMessageBox::information(this, T("Captions"),
+                                     T("There are no captions yet.\nUse the Auto caption button in the top bar first."));
+            return;
+        }
+        std::unique_ptr<Mlt::Filter> created;
+        Mlt::Filter *target = existing;
+        if (!target) {
+            created.reset(new Mlt::Filter(MLT.profile(), "subtitle"));
+            created->set("shotcut:filter", "subtitles");
+            created->set("feed", feedName.constData());
+            target = created.get();
+        }
+#if defined(Q_OS_WIN)
+        target->set("family", "Segoe UI");
+#endif
+        target->set("fgcolour", style.fg);
+        target->set("bgcolour", style.bg);
+        target->set("olcolour", style.outlineColor);
+        target->set("outline", style.outline);
+        target->set("weight", style.weight);
+        target->set("style", "normal");
+        target->set("shotcut:usePointSize", 1);
+        target->set("size", qRound(MLT.profile().height() / 20.0 * style.scale));
+        target->set("geometry", style.geometry);
+        target->set("valign", style.valign);
+        target->set("halign", "center");
+        if (created)
+            multitrack->attach(*created);
+        delete existing;
+        MLT.refreshConsumer();
+        setWindowModified(true);
+        showStatusMessage(T("Caption style applied"));
+    };
+    for (const auto &style : kCaptionStyles) {
+        auto previewCard = new GasPreviewCard(QCoreApplication::translate("Gas", style.name), captions);
+        previewCard->paintFn = [&style](QPainter &p, const QRect &box, double t) {
+            QLinearGradient bg(box.topLeft(), box.bottomRight());
+            bg.setColorAt(0, QColor("#4a4458"));
+            bg.setColorAt(1, QColor("#1e1c26"));
+            p.fillRect(box, bg);
+            QFont f("Segoe UI");
+            f.setPixelSize(int(24 * style.scale * 0.8 + 4));
+            f.setWeight(QFont::Weight(qMin(style.weight, 900)));
+            const QString sample = "Aa";
+            QFontMetrics fm(f);
+            const QPointF pos(box.center().x() - fm.horizontalAdvance(sample) / 2.0,
+                              box.center().y() + fm.ascent() / 2.0 - 2);
+            if (QColor(style.bg).alpha() > 0) {
+                p.fillRect(QRectF(pos.x() - 6, pos.y() - fm.ascent(), fm.horizontalAdvance(sample) + 12,
+                                  fm.height()), QColor(style.bg));
+            }
+            QPainterPath path;
+            path.addText(pos, f, sample);
+            const double reveal = qMin(1.0, t * 1.4);
+            p.setOpacity(0.35 + 0.65 * reveal);
+            if (style.outline > 0) {
+                p.setPen(QPen(QColor(style.outlineColor), qMin(5, style.outline) * 0.9, Qt::SolidLine,
+                              Qt::RoundCap, Qt::RoundJoin));
+                p.drawPath(path);
+            }
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(style.fg));
+            p.drawPath(path);
+        };
+        {
+            const auto registered = registerCommand("Captions", QCoreApplication::translate("Gas", style.name),
+                                                    [applyCaption, &style]() { applyCaption(style); });
+            previewCard->onClick = registered.second;
+            const QString key = registered.first;
+            previewCard->onContext = [key, showFavoriteMenu](const QPoint &pos) { showFavoriteMenu(key, pos); };
+        }
+        auto item = new QListWidgetItem(captions);
+        item->setSizeHint(QSize(118, 104));
+        captions->setItemWidget(item, previewCard);
+    }
+
+    auto stickers = page("☺ Stickers");
     for (const auto &emoji : {"😀", "😂", "😍", "🔥", "❤️", "⭐", "👍", "🎉", "💀", "❓"}) {
         const QString e = QString::fromUtf8(emoji);
         card(stickers, e, [addText, rect, e]() { addText(e, rect(5, 30), 220); });
     }
 
-    auto effects = page("✦ Efek");
-    card(effects, "Kabur", [this]() { gasFilter("gasBlur", "box_blur", {{"hradius", "8"}, {"vradius", "8"}}); });
-    card(effects, "Cermin", [this]() { gasFilter("gasMirror", "mirror", {{"mirror", "flip"}}); });
-    card(effects, "Balik warna", [this]() { gasFilter("gasInvert", "invert", {}); });
-    card(effects, "Arang", [this]() { gasFilter("gasCharcoal", "charcoal", {}); });
-    card(effects, "Butiran", [this]() { gasFilter("gasGrain", "grain", {{"noise", "40"}}); });
+    auto effects = page("✦ Effects");
+    card(effects, T("Blur"), [this]() { gasFilter("gasBlur", "box_blur", {{"hradius", "8"}, {"vradius", "8"}}); });
+    card(effects, T("Mirror"), [this]() { gasFilter("gasMirror", "mirror", {{"mirror", "flip"}}); });
+    card(effects, T("Invert colors"), [this]() { gasFilter("gasInvert", "invert", {}); });
+    card(effects, T("Charcoal"), [this]() { gasFilter("gasCharcoal", "charcoal", {}); });
+    card(effects, T("Grain"), [this]() { gasFilter("gasGrain", "grain", {{"noise", "40"}}); });
 
-    auto transitions = page("⋈ Transisi");
-    card(transitions, "Muncul perlahan", [this]() {
+    // Kurva kecepatan: filter Time Remap resmi (kecepatan berubah di sepanjang klip lewat keyframe).
+    card(effects, T("Speed curve"), [this]() {
+        if (m_timelineDock->selection().isEmpty())
+            m_timelineDock->selectClipUnderPlayhead();
+        if (m_timelineDock->selection().isEmpty()) {
+            showStatusMessage(tr("Select a clip on the timeline first"));
+            return;
+        }
+        auto meta = m_filterController->metadata(QStringLiteral("timeremap"));
+        if (!meta) {
+            showStatusMessage(tr("This effect is not available"));
+            return;
+        }
+        m_filtersDock->show();
+        m_filtersDock->raise();
+        m_filterController->attachedModel()->add(meta);
+        showStatusMessage(tr("Add keyframes in the Time Remap panel to speed up or slow down parts of the clip"));
+    });
+
+    auto transitions = page("⋈ Transitions");
+    transitions->setGridSize(QSize(122, 108));
+    {
+        static const struct { const char *name; double seconds; } kDissolves[] = {
+            {"Dissolve 0.5 s", 0.5}, {"Dissolve 1 s", 1.0}, {"Dissolve 1.5 s", 1.5}, {"Dissolve 2 s", 2.0}};
+        for (const auto &d : kDissolves) {
+            auto previewCard = new GasPreviewCard(QCoreApplication::translate("Gas", d.name), transitions);
+            previewCard->paintFn = [](QPainter &p, const QRect &box, double t) {
+                QLinearGradient a(box.topLeft(), box.bottomRight());
+                a.setColorAt(0, QColor("#5b6cff"));
+                a.setColorAt(1, QColor("#2a2f8f"));
+                QLinearGradient b(box.topRight(), box.bottomLeft());
+                b.setColorAt(0, QColor("#ff9a5b"));
+                b.setColorAt(1, QColor("#8f2a4a"));
+                p.fillRect(box, a);
+                p.setOpacity(t);
+                p.fillRect(box, b);
+            };
+            const double seconds = d.seconds;
+            const auto registered = registerCommand("Transitions", QCoreApplication::translate("Gas", d.name),
+                                                    [this, seconds]() {
+                const QString error = m_timelineDock->gasAddDissolve(seconds);
+                if (!error.isEmpty())
+                    QMessageBox::information(this, T("Transitions"), error);
+                else
+                    showStatusMessage(T("Transition added"));
+            });
+            previewCard->onClick = registered.second;
+            const QString key = registered.first;
+            previewCard->onContext = [key, showFavoriteMenu](const QPoint &pos) { showFavoriteMenu(key, pos); };
+            auto item = new QListWidgetItem(transitions);
+            item->setSizeHint(QSize(118, 104));
+            transitions->setItemWidget(item, previewCard);
+        }
+        auto note = new QLabel(T("Select a clip that touches the one before it, then click a transition."), transitions);
+        note->setWordWrap(true);
+        note->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        note->setStyleSheet("color:#8e8e98;font-size:10px;padding:4px;");
+        auto noteItem = new QListWidgetItem(transitions);
+        noteItem->setSizeHint(QSize(118, 104));
+        transitions->setItemWidget(noteItem, note);
+    }
+    card(transitions, T("Fade in"), [this]() {
         gasFilter("gasFadeIn", "brightness", {{"level", "00:00:00.000=0;00:00:01.000=1"}});
     });
 
-    auto looks = page("◑ Filter");
-    card(looks, "Hitam putih", [this]() { gasFilter("gasGrey", "greyscale", {}); });
-    card(looks, "Sepia", [this]() { gasFilter("gasSepia", "sepia", {}); });
-    card(looks, "Terang", [this]() { gasFilter("gasLight", "brightness", {{"level", "1.25"}}); });
-    card(looks, "Gelap", [this]() { gasFilter("gasLight", "brightness", {{"level", "0.75"}}); });
+    auto looks = page("◑ Filters");
+    card(looks, T("Black and white"), [this]() { gasFilter("gasGrey", "greyscale", {}); });
+    card(looks, T("Sepia"), [this]() { gasFilter("gasSepia", "sepia", {}); });
+    card(looks, T("Bright"), [this]() { gasFilter("gasLight", "brightness", {{"level", "1.25"}}); });
+    card(looks, T("Dark"), [this]() { gasFilter("gasLight", "brightness", {{"level", "0.75"}}); });
 
-    // Inspektur ala editor modern: tab Video/Audio, nilai per klip, keyframe berlian.
-    auto detail = makeDock("Detail", "gasDetailDock");
-    auto inspector = new QTabWidget(detail);
-    auto video = new QWidget(inspector);
-    auto form = new QFormLayout(video);
-    struct Prop { QSpinBox *spin; QSlider *bar; QToolButton *key; };
-    auto state = std::make_shared<QMap<int, QList<double>>>(); // bingkai -> {skala, rotasi, x, y, opasitas}
-    auto busy = std::make_shared<bool>(false);
-    auto props = std::make_shared<QList<QSpinBox *>>();
-    auto row = [=, this](const QString &label, int min, int max, int value, const QString &tip) {
-        auto spin = new QSpinBox(video);
-        auto bar = new QSlider(Qt::Horizontal, video);
-        spin->setRange(min, max);
-        bar->setRange(min, max);
-        spin->setValue(value);
-        bar->setValue(value);
-        spin->setToolTip(tip);
-        bar->setToolTip(tip);
-        connect(bar, &QSlider::valueChanged, spin, &QSpinBox::setValue);
-        connect(spin, &QSpinBox::valueChanged, bar, &QSlider::setValue);
-        auto line = new QHBoxLayout;
-        line->addWidget(bar);
-        line->addWidget(spin);
-        form->addRow(label, line);
-        props->append(spin);
-        return spin;
-    };
-    auto scale = row(tr("Scale"), 10, 400, 100, tr("Size of the clip in percent"));
-    auto rotation = row(tr("Rotate"), -180, 180, 0, tr("Rotation in degrees"));
-    auto x = row(tr("Position X"), -100, 100, 0, tr("Horizontal position in percent"));
-    auto y = row(tr("Position Y"), -100, 100, 0, tr("Vertical position in percent"));
-    auto opacity = row(tr("Opacity"), 0, 100, 100, tr("0 = transparent, 100 = solid"));
-    auto clipFrame = [this]() -> int {
-        const auto sel = m_timelineDock->selection();
-        if (sel.isEmpty())
-            return -1;
-        auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
-        return info ? m_timelineDock->position() - info->start : -1;
-    };
-    auto values = [=]() {
-        return QList<double>{double(scale->value()), double(rotation->value()), double(x->value()),
-                             double(y->value()), double(opacity->value())};
-    };
-    auto interpolate = [=](int frame) {
-        if (state->isEmpty())
-            return values();
-        auto after = state->lowerBound(frame);
-        if (after == state->begin())
-            return after.value();
-        if (after == state->end())
-            return (--after).value();
-        auto before = after - 1;
-        const double t = double(frame - before.key()) / (after.key() - before.key());
-        QList<double> v;
-        for (int i = 0; i < 5; ++i)
-            v << before.value()[i] + (after.value()[i] - before.value()[i]) * t;
-        return v;
-    };
-    // Tulis ke filter: nilai tetap, atau animasi bila ada keyframe.
-    auto write = [=, this]() {
-        const int pw = MLT.profile().width(), ph = MLT.profile().height();
-        auto rectOf = [&](const QList<double> &v) {
-            const double s = v[0] / 100.0;
-            return QString("%1 %2 %3 %4 %5")
-                .arg((pw - pw * s) / 2 + pw * v[2] / 100.0)
-                .arg((ph - ph * s) / 2 + ph * v[3] / 100.0)
-                .arg(pw * s)
-                .arg(ph * s)
-                .arg(v[4] / 100.0);
-        };
-        QString rect, rot;
-        if (state->isEmpty()) {
-            rect = rectOf(values());
-            rot = QString::number(rotation->value());
-        } else {
-            for (auto it = state->begin(); it != state->end(); ++it) {
-                rect += QString("%1=%2;").arg(it.key()).arg(rectOf(it.value()));
-                rot += QString("%1=%2;").arg(it.key()).arg(it.value()[1]);
+    auto adjust = page("☼ Adjust");
+    card(adjust, T("Brighter"), [this]() { gasFilter("gasLight", "brightness", {{"level", "1.2"}}); });
+    card(adjust, T("Darker"), [this]() { gasFilter("gasLight", "brightness", {{"level", "0.8"}}); });
+    card(adjust, T("Warm"), [this]() {
+        gasFilter("gasTone", "lift_gamma_gain", {{"gain_r", "1.1"}, {"gain_g", "1.0"}, {"gain_b", "0.9"}});
+    });
+    card(adjust, T("Cool"), [this]() {
+        gasFilter("gasTone", "lift_gamma_gain", {{"gain_r", "0.9"}, {"gain_g", "1.0"}, {"gain_b", "1.1"}});
+    });
+    card(adjust, T("Faded"), [this]() {
+        gasFilter("gasTone", "lift_gamma_gain", {{"lift_r", "0.07"}, {"lift_g", "0.07"}, {"lift_b", "0.07"}});
+    });
+    card(adjust, T("Contrast +"), [this]() {
+        gasFilter("gasTone", "lift_gamma_gain", {{"lift_r", "-0.04"}, {"lift_g", "-0.04"}, {"lift_b", "-0.04"},
+                                                 {"gain_r", "1.18"}, {"gain_g", "1.18"}, {"gain_b", "1.18"}});
+    });
+
+    // Tab Favorit: perintah yang ditandai bintang, lalu yang terakhir dipakai.
+    auto favoritesPage = page("★ Favorites");
+    auto rebuildFavorites = [this, favoritesPage, showFavoriteMenu]() {
+        favoritesPage->clear();
+        const QStringList favorites = gasFavorites();
+        QStringList ordered = favorites;
+        for (const auto &key : gasRecents())
+            if (!ordered.contains(key))
+                ordered.append(key);
+        for (const auto &key : ordered) {
+            for (const auto &command : gasCommands) {
+                if (command.key != key)
+                    continue;
+                const bool star = favorites.contains(key);
+                auto button = new QPushButton((star ? QString::fromUtf8("\xe2\x98\x85 ") : QString()) + command.label);
+                button->setToolTip(QCoreApplication::translate("Gas", command.section.toUtf8().constData()));
+                button->setStyleSheet("QPushButton { margin: 4px; padding: 4px; }");
+                button->setContextMenuPolicy(Qt::CustomContextMenu);
+                QObject::connect(button, &QPushButton::clicked, button, command.run);
+                QObject::connect(button, &QWidget::customContextMenuRequested, button,
+                                 [button, key, showFavoriteMenu](const QPoint &pos) {
+                                     showFavoriteMenu(key, button->mapToGlobal(pos));
+                                 });
+                auto item = new QListWidgetItem(favoritesPage);
+                item->setSizeHint(QSize(100, 72));
+                favoritesPage->setItemWidget(item, button);
+                break;
             }
-            rect.chop(1);
-            rot.chop(1);
         }
-        gasFilter("affineSizePosition", "affine",
-                  {{"transition.rect", rect}, {"transition.fix_rotate_x", rot},
-                   {"transition.fill", "1"}, {"transition.distort", "0"},
-                   {"transition.halign", "center"}, {"transition.valign", "middle"},
-                   {"transition.threads", "0"}, {"background", "color:#00000000"}});
-    };
-    auto keyButton = new QToolButton(video);
-    keyButton->setText(QString::fromUtf8("◇"));
-    keyButton->setCheckable(true);
-    keyButton->setToolTip(tr("Add Keyframe: saves these values at the playhead. Change values at another time to animate."));
-    auto prev = new QToolButton(video);
-    prev->setText(QString::fromUtf8("◀"));
-    prev->setToolTip(tr("Previous Keyframe"));
-    auto next = new QToolButton(video);
-    next->setText(QString::fromUtf8("▶"));
-    next->setToolTip(tr("Next Keyframe"));
-    auto keys = new QHBoxLayout;
-    keys->addWidget(new QLabel(tr("Keyframe"), video));
-    keys->addStretch();
-    keys->addWidget(prev);
-    keys->addWidget(keyButton);
-    keys->addWidget(next);
-    form->insertRow(0, keys);
-    auto refresh = [=, this]() {
-        const int f = clipFrame();
-        keyButton->setEnabled(f >= 0);
-        *busy = true;
-        if (f >= 0 && !state->isEmpty()) {
-            const auto v = interpolate(f);
-            for (int i = 0; i < 5; ++i)
-                props->at(i)->setValue(qRound(v[i]));
+        if (favoritesPage->count() == 0) {
+            auto hint = new QLabel(T("Right-click an effect, filter or transition and choose Add to favorites. "
+                                     "Items you used recently also appear here."),
+                                   favoritesPage);
+            hint->setWordWrap(true);
+            hint->setStyleSheet("color:#8e8e98;padding:8px;");
+            auto item = new QListWidgetItem(favoritesPage);
+            item->setSizeHint(QSize(230, 90));
+            favoritesPage->setItemWidget(item, hint);
         }
-        keyButton->setChecked(state->contains(f));
-        keyButton->setText(state->contains(f) ? QString::fromUtf8("◆") : QString::fromUtf8("◇"));
-        *busy = false;
     };
-    for (auto spin : *props)
-        connect(spin, &QSpinBox::valueChanged, this, [=]() {
-            if (*busy)
-                return;
-            const int f = clipFrame();
-            if (f >= 0 && !state->isEmpty())
-                (*state)[f] = values(); // mengubah nilai = otomatis membuat keyframe
-            write();
-            refresh();
+    rebuildFavorites();
+    // Dijalankan setelah klik selesai agar tombol yang sedang diklik tidak dihapus saat itu juga.
+    gasRefreshFavorites = [favoritesPage, rebuildFavorites]() {
+        QTimer::singleShot(0, favoritesPage, rebuildFavorites);
+    };
+
+    // Barisan tab berikon di atas pustaka (seperti CapCut): ikon di atas, nama di bawah.
+    {
+        auto barLayout = new QHBoxLayout(tabBarHolder);
+        barLayout->setContentsMargins(6, 6, 6, 4);
+        barLayout->setSpacing(2);
+        auto group = new QButtonGroup(tabBarHolder);
+        group->setExclusive(true);
+        for (int i = 0; i < tabs->count(); ++i) {
+            const QString title = tabs->tabText(i);
+            QString name = QCoreApplication::translate("Gas", title.mid(2).toUtf8().constData());
+            if (name == title.mid(2)) { // Inggris: pakai kata lebih pendek agar muat di tab sempit
+                static const QHash<QString, QString> shortEn{{"Captions", "Caption"},
+                                                             {"Transitions", "Trans."},
+                                                             {"Favorites", "Favorite"},
+                                                             {"Stickers", "Sticker"}};
+                name = shortEn.value(name, name);
+            }
+            auto button = new QPushButton(tabBarHolder);
+            button->setCheckable(true);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setToolTip(name);
+            button->setStyleSheet(
+                "QPushButton { background:transparent; border:none; border-radius:8px; }"
+                "QPushButton:hover { background:#2a2a30; }"
+                "QPushButton:checked { background:#2f2640; }"
+                "QLabel { background:transparent; color:#9a9aa6; }"
+                "QPushButton:checked QLabel { color:#c9a3ff; }");
+            auto inner = new QVBoxLayout(button);
+            inner->setContentsMargins(2, 4, 2, 3);
+            inner->setSpacing(1);
+            auto glyph = new QLabel(title.left(title.indexOf(' ')), button);
+            glyph->setAlignment(Qt::AlignCenter);
+            glyph->setStyleSheet("font-size:17px;");
+            glyph->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto label = new QLabel(name, button);
+            label->setAlignment(Qt::AlignCenter);
+            label->setStyleSheet("font-size:10px;");
+            label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            inner->addWidget(glyph);
+            inner->addWidget(label);
+            button->setMinimumSize(44, 48);
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            group->addButton(button, i);
+            barLayout->addWidget(button);
+            if (i == 0)
+                button->setChecked(true);
+        }
+        connect(group, &QButtonGroup::idClicked, tabs, &QTabWidget::setCurrentIndex);
+        connect(tabs, &QTabWidget::currentChanged, group, [group](int index) {
+            if (auto b = group->button(index))
+                b->setChecked(true);
         });
-    connect(keyButton, &QToolButton::clicked, this, [=]() {
-        const int f = clipFrame();
-        if (f < 0)
-            return;
-        if (state->contains(f)) {
-            state->remove(f);
-        } else {
-            if (state->isEmpty())
-                (*state)[0] = values();
-            (*state)[f] = values();
-        }
-        write();
-        refresh();
-    });
-    auto jump = [=, this](bool forward) {
-        const int f = clipFrame();
-        const auto sel = m_timelineDock->selection();
-        if (f < 0 || state->isEmpty())
-            return;
-        auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
-        auto it = forward ? state->upperBound(f) : state->lowerBound(f);
-        if (forward && it != state->end())
-            m_timelineDock->setPosition(info->start + it.key());
-        else if (!forward && it != state->begin())
-            m_timelineDock->setPosition(info->start + (--it).key());
-    };
-    connect(prev, &QToolButton::clicked, this, [=]() { jump(false); });
-    connect(next, &QToolButton::clicked, this, [=]() { jump(true); });
-    auto reset = new QPushButton(tr("Reset"), video);
-    connect(reset, &QPushButton::clicked, this, [=]() {
-        state->clear();
-        *busy = true;
-        scale->setValue(100);
-        rotation->setValue(0);
-        x->setValue(0);
-        y->setValue(0);
-        opacity->setValue(100);
-        *busy = false;
-        write();
-        refresh();
-    });
-    form->addRow(reset);
-    // Klip baru dipilih: baca keyframe tersimpan dari filternya.
-    connect(m_timelineDock, &TimelineDock::selectionChanged, this, [=, this]() {
-        state->clear();
-        const auto sel = m_timelineDock->selection();
-        if (!sel.isEmpty()) {
-            auto info = m_timelineDock->model()->getClipInfo(sel.first().y(), sel.first().x());
-            if (info && info->producer) {
-                for (int i = 0; i < info->producer->filter_count(); ++i) {
-                    std::unique_ptr<Mlt::Filter> f(info->producer->filter(i));
-                    if (f && qstrcmp(f->get("shotcut:filter"), "affineSizePosition") == 0)
-                        for (const auto &part : QString(f->get("transition.rect")).split(';')) {
-                            const auto kv = part.split('=');
-                            const auto n = (kv.size() == 2 ? kv[1] : part).split(' ');
-                            if (kv.size() == 2 && n.size() >= 5) {
-                                const double w = n[2].toDouble() / MLT.profile().width();
-                                (*state)[kv[0].toInt()] = {w * 100,
-                                    QString(f->get("transition.fix_rotate_x")).split(';').value(state->size()).split('=').last().toDouble(),
-                                    (n[0].toDouble() - (MLT.profile().width() - n[2].toDouble()) / 2) * 100 / MLT.profile().width(),
-                                    (n[1].toDouble() - (MLT.profile().height() - n[3].toDouble()) / 2) * 100 / MLT.profile().height(),
-                                    n[4].toDouble() * 100};
-                            }
-                        }
-                }
-            }
-        }
-        refresh();
-    });
-    connect(m_timelineDock, &TimelineDock::positionChanged, this, [=]() { refresh(); });
-    inspector->addTab(video, tr("Video"));
+    }
 
-    // Tab Audio: volume per klip (hanya potongan yang dipilih).
-    auto audioPage = new QWidget(inspector);
-    auto audioForm = new QFormLayout(audioPage);
-    auto volume = new QSlider(Qt::Horizontal, audioPage);
-    volume->setRange(-60, 12);
-    volume->setValue(0);
-    volume->setToolTip(tr("Volume of the selected clip only, in dB"));
-    auto volumeText = new QLabel("0 dB", audioPage);
-    auto volumeRow = new QHBoxLayout;
-    volumeRow->addWidget(volume);
-    volumeRow->addWidget(volumeText);
-    audioForm->addRow(tr("Volume"), volumeRow);
-    connect(volume, &QSlider::valueChanged, this, [=, this](int db) {
-        volumeText->setText(QString("%1 dB").arg(db));
-        gasFilter("gasVolume", "volume", {{"level", QString::number(db)}});
-    });
-    inspector->addTab(audioPage, tr("Audio"));
-    detail->setWidget(inspector);
+    // Panel Detail (transform + keyframe, volume per klip, preset animasi): lihat gasinspector.cpp.
+    auto detail = makeDock("Detail", "gasDetailDock");
 
     QTimer::singleShot(100, this, [this, library, detail]() {
+        // Dibuat setelah konstruktor MainWindow selesai, karena Inspector memakai MAIN.
+        detail->setWidget(new Gas::Inspector(detail));
         applyGasLayout();
         m_playlistDock->hide();
         m_filesDock->hide();

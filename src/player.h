@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2025 Meltytech, LLC
+ * Copyright (c) 2012-2026 Meltytech, LLC
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -42,7 +42,6 @@ class TransportControllable;
 class QLabel;
 class QPushButton;
 class QMenu;
-class NewProjectFolder;
 class StatusLabelWidget;
 
 class Player : public QWidget
@@ -58,7 +57,6 @@ public:
     void setMarkers(const QList<int> &);
     QSize videoSize() const;
     int position() const { return m_position; }
-    NewProjectFolder *projectWidget() const { return m_projectWidget; }
     void moveVideoToScreen(int screen = -1);
     void setPauseAfterOpen(bool pause);
     TabIndex tabIndex() const;
@@ -127,6 +125,11 @@ private:
     double setVolume(int volume);
     void setLoopRange(int start, int end);
     void layoutToolbars();
+public:
+    // Tampilan ringkas GAS NGEDIT: buang kontrol yang jarang berguna.
+    void applyGasLook();
+    void addGasButton(QWidget *button);
+private:
     void seekBy(int frames);
 
     ScrubBar *m_scrubber;
@@ -166,7 +169,7 @@ private:
     StatusLabelWidget *m_statusLabel;
     QMenu *m_zoomMenu;
     QMenu *m_mainMenu;
-    NewProjectFolder *m_projectWidget;
+    QLabel *m_emptyHint;
     int m_loopStart;
     int m_loopEnd;
     DockToolBar *m_currentDurationToolBar;

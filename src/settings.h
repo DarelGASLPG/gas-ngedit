@@ -367,6 +367,7 @@ public:
     bool exportRangeMarkers() const;
     void setExportRangeMarkers(bool);
     int undoLimit() const;
+    void setUndoLimit(int);
     bool warnLowMemory() const;
     int backupPeriod() const;
     void setBackupPeriod(int i);

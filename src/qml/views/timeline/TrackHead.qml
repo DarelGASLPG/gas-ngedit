@@ -229,8 +229,8 @@ Rectangle {
 
     Component.onCompleted: _syncTrackGain()
 
-    color: selected ? selectedTrackColor : (index % 2) ? activePalette.alternateBase : activePalette.base
-    border.color: selected ? application.playheadColor : 'transparent'
+    color: selected ? '#33294a' : (index % 2) ? '#1d1d22' : '#202026'
+    border.color: selected ? '#9b6bff' : 'transparent'
     border.width: selected ? 1 : 0
     clip: true
     state: 'normal'
@@ -241,7 +241,7 @@ Rectangle {
 
             PropertyChanges {
                 target: trackHeadRoot
-                color: isVideo ? root.shotcutBlue : 'darkseagreen'
+                color: isVideo ? '#33294a' : '#1f3b3a'
             }
         },
         State {
@@ -259,7 +259,7 @@ Rectangle {
 
             PropertyChanges {
                 target: trackHeadRoot
-                color: (index % 2) ? activePalette.alternateBase : activePalette.base
+                color: (index % 2) ? '#1d1d22' : '#202026'
             }
         }
     ]

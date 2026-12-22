@@ -37,7 +37,8 @@ StatusLabelWidget::StatusLabelWidget(QWidget *parent)
 
     m_label = new QPushButton();
     m_label->setFlat(true);
-    m_label->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+    m_label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    m_label->setMinimumWidth(1); // GAS NGEDIT: pesan status tidak boleh melebarkan jendela
     m_label->setAutoFillBackground(true);
     m_layout->addWidget(m_label);
     m_layout->addStretch(1);

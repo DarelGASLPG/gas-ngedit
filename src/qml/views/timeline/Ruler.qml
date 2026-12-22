@@ -33,7 +33,7 @@ Rectangle {
     signal deleteMarkerRequested(int index)
 
     height: 28
-    color: activePalette.base
+    color: '#18181c'
 
     Repeater {
         id: repeater
@@ -45,17 +45,30 @@ Rectangle {
 
             // right edge
             anchors.bottom: rulerTop.bottom
-            height: 18
+            height: 10
             width: 1
-            color: activePalette.windowText
+            color: '#6c6c78'
             x: tickIndex * rulerTop.tickSpacing
+
+            Repeater {
+                model: 4
+                Rectangle {
+                    width: 2
+                    height: 2
+                    radius: 1
+                    color: '#55555f'
+                    x: (index + 1) * rulerTop.tickSpacing / 5 - 1
+                    y: 8
+                }
+            }
 
             Label {
                 anchors.left: parent.right
-                anchors.leftMargin: 2
+                anchors.leftMargin: 4
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 2
-                color: activePalette.windowText
+                anchors.bottomMargin: 0
+                font.pointSize: 8
+                color: '#a8a8b4'
                 text: application.clockFromFrames(parent.tickIndex * rulerTop.intervalFrames + 2).substr(0, 8)
             }
         }

@@ -16,6 +16,7 @@
  */
 
 #include "multitrackmodel.h"
+#include <algorithm>
 
 #include "Logger.h"
 #include "audiolevelstask.h"
@@ -35,6 +36,7 @@
 #include <QApplication>
 #include <QMessageBox>
 #include <QScopedPointer>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 #include <qmath.h>
@@ -419,6 +421,10 @@ QVariant MultitrackModel::data(const QModelIndex &index, int role) const
                     return isTransition(playlist, index.row());
                 case IsAdjustmentRole:
                     return isAdjustmentClip(playlist, index.row());
+                case GasColorRole:
+                    return info->producer && info->producer->is_valid()
+                               ? QString::fromUtf8(info->producer->get("gasngedit:color"))
+                               : QString();
                 case FileHashRole:
                     return Util::getHash(*info->producer);
                 case SpeedRole: {
@@ -431,6 +437,8 @@ QVariant MultitrackModel::data(const QModelIndex &index, int role) const
                 }
                 case IsFilteredRole:
                     return isFiltered(info->producer);
+                case KeyframesRole:
+                    return keyframeFrames(info->producer);
                 case AudioIndexRole:
                     return QString::fromLatin1(info->producer->get("audio_index"));
                 case GroupRole:
@@ -608,6 +616,8 @@ QHash<int, QByteArray> MultitrackModel::roleNames() const
     roles[FileHashRole] = "hash";
     roles[SpeedRole] = "speed";
     roles[IsFilteredRole] = "filtered";
+    roles[KeyframesRole] = "keyframes";
+    roles[GasColorRole] = "gasColor";
     roles[IsTopVideoRole] = "isTopVideo";
     roles[IsBottomVideoRole] = "isBottomVideo";
     roles[IsTopAudioRole] = "isTopAudio";
@@ -3252,7 +3262,7 @@ void MultitrackModel::filterAddedOrRemoved(Mlt::Producer *producer)
                     QModelIndex modelIndex = makeIndex(i, j);
                     emit dataChanged(modelIndex,
                                      modelIndex,
-                                     {FadeInRole, FadeOutRole, IsFilteredRole});
+                                     {FadeInRole, FadeOutRole, IsFilteredRole, KeyframesRole});
                 }
             }
         }
@@ -4566,6 +4576,54 @@ bool MultitrackModel::mergeClipWithNext(int trackIndex, int clipIndex, bool dryr
     \qmlproperty bool MultitrackModel::filtered
     \brief \c true when timeline clips are being filtered/searched. Read-only.
 */
+
+QVariantList MultitrackModel::keyframeFrames(Mlt::Producer *producer) const
+{
+    QVariantList result;
+    if (!producer || !producer->is_valid())
+        return result;
+    const int count = producer->filter_count();
+    if (count <= 0)
+        return result;
+    QSet<int> frames;
+    for (int i = 0; i < count && frames.size() < 64; i++) {
+        QScopedPointer<Mlt::Filter> filter(producer->filter(i));
+        if (!filter || !filter->is_valid() || !Util::isUserFilter(filter.data()))
+            continue;
+        const QString kind = QString::fromUtf8(filter->get("shotcut:filter"));
+        if (kind.startsWith("fadeIn") || kind.startsWith("fadeOut"))
+            continue; // fades are drawn separately
+        for (int p = 0; p < filter->count(); p++) {
+            const char *name = filter->get_name(p);
+            if (!name || name[0] == '_' || !qstrncmp(name, "shotcut:", 8))
+                continue;
+            Mlt::Animation animation = filter->get_animation(name);
+            if (!animation.is_valid())
+                continue;
+            const int keys = animation.key_count();
+            if (keys < 1)
+                continue;
+            for (int k = 0; k < keys && frames.size() < 64; k++)
+                frames.insert(animation.key_get_frame(k));
+        }
+    }
+    QList<int> sorted = frames.values();
+    std::sort(sorted.begin(), sorted.end());
+    for (int f : sorted)
+        result << f;
+    return result;
+}
+
+void MultitrackModel::refreshKeyframes()
+{
+    if (!m_tractor)
+        return;
+    for (int i = 0; i < m_trackList.size(); i++) {
+        const int n = rowCount(index(i, 0));
+        if (n > 0)
+            emit dataChanged(makeIndex(i, 0), makeIndex(i, n - 1), {KeyframesRole, IsFilteredRole});
+    }
+}
 
 bool MultitrackModel::isFiltered(Mlt::Producer *producer) const
 {

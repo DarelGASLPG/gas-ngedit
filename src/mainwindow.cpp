@@ -16,6 +16,14 @@
  */
 
 #include "mainwindow.h"
+#include "gasstyle.h"
+#include "gasinspector.h"
+#include "gasanim.h"
+#include "gasbeats.h"
+#include "gasmeter.h"
+#include "gasundo.h"
+#include "gassettings.h"
+#include "gasexportdialog.h"
 #include "ui_mainwindow.h"
 
 #include "Logger.h"
@@ -131,7 +139,12 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QVBoxLayout>
+#include <QCryptographicHash>
+#include <QFontMetrics>
+#include <QMimeData>
+#include <QUrl>
 #include <QPushButton>
+#include <QQuickWidget>
 #include <QLabel>
 #include <QListWidget>
 #include <QVersionNumber>
@@ -496,10 +509,6 @@ void MainWindow::setupAndConnectDocks()
             SLOT(onRecentDockTriggered(bool)));
     connect(ui->actionRecent, SIGNAL(triggered()), this, SLOT(onRecentDockTriggered()));
     connect(this, SIGNAL(openFailed(QString)), m_recentDock, SLOT(remove(QString)));
-    connect(m_recentDock,
-            &RecentDock::deleted,
-            m_player->projectWidget(),
-            &NewProjectFolder::updateRecentProjects);
 
     m_playlistDock = new PlaylistDock(this);
     m_playlistDock->hide();
@@ -2332,6 +2341,13 @@ void MainWindow::showSaveError()
     dialog.exec();
 }
 
+void MainWindow::gasApplyPreviewScale(int scale)
+{
+    Settings.setPlayerPreviewScale(scale);
+    setPreviewScale(scale);
+    m_player->showIdleStatus();
+}
+
 void MainWindow::setPreviewScale(int scale)
 {
     LOG_DEBUG() << scale;
@@ -2476,6 +2492,19 @@ void MainWindow::onAutosaveTimeout()
     if (isWindowModified()) {
         // Auto-save to recovery file
         auto result = QtConcurrent::run(autosaveTask, this);
+        // GAS NGEDIT: snapshot versi berkala (bisa dibuka lagi lewat Menu > Riwayat versi).
+        const int versionMinutes = QSettings().value("gas/versionMinutes", 10).toInt();
+        const int undoIndex = undoStack()->index();
+        if (versionMinutes > 0 && undoIndex != m_gasLastVersionUndoIndex
+            && (!m_gasLastVersionTime.isValid()
+                || m_gasLastVersionTime.secsTo(QDateTime::currentDateTime()) >= versionMinutes * 60)) {
+            m_gasLastVersionTime = QDateTime::currentDateTime();
+            m_gasLastVersionUndoIndex = undoIndex;
+            auto versionResult = QtConcurrent::run([this]() { doVersionSnapshot(); });
+            Q_UNUSED(versionResult)
+        }
+        if (auto label = findChild<QLabel *>("gasAutosavedLabel"))
+            label->setText(tr("Auto saved: %1").arg(QTime::currentTime().toString("HH:mm:ss")));
     }
     static QMessageBox *dialog = nullptr;
     if (!dialog) {
@@ -2939,16 +2968,49 @@ void MainWindow::readWindowSettings()
 void MainWindow::setupGasTopBar()
 {
     ui->mainToolBar->hide();
-    for (auto button : m_player->findChildren<QToolButton *>()) {
-        const auto tip = button->toolTip().toLower();
-        if (tip.contains("grid") || tip.contains("loop") || tip.contains("jack"))
-            button->hide();
+    m_player->applyGasLook();
+    {
+        // Flat push buttons: a text-only QToolButton with a menu rendered "..." here.
+        const QString flatStyle = QStringLiteral(
+            "QPushButton { background: transparent; border: 0; border-radius: 6px; padding: 4px 8px; }"
+            "QPushButton:hover { background: #323237; }"
+            "QPushButton::menu-indicator { image: none; width: 0; }");
+        auto ratio = new QPushButton(tr("Ratio"));
+        ratio->setFlat(true);
+        ratio->setStyleSheet(flatStyle);
+        ratio->setToolTip(tr("Project aspect ratio and size"));
+        ratio->setMenu(ui->menuProfile);
+        m_player->addGasButton(ratio);
+        auto quality = new QPushButton;
+        quality->setFlat(true);
+        quality->setStyleSheet(flatStyle);
+        quality->setToolTip(tr("Preview quality: lower is smoother on slower computers"));
+        auto qualityMenu = new QMenu(quality);
+        for (auto action : m_previewScaleGroup->actions())
+            qualityMenu->addAction(action);
+        quality->setMenu(qualityMenu);
+        auto updateQuality = [this, quality]() {
+            for (auto action : m_previewScaleGroup->actions()) {
+                if (action->isChecked())
+                    quality->setText(action->text().remove('&'));
+            }
+        };
+        connect(m_previewScaleGroup, &QActionGroup::triggered, quality, updateQuality);
+        updateQuality();
+        m_player->addGasButton(quality);
+        auto full = new QToolButton;
+        full->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        full->setText(QStringLiteral("\u2922"));
+        full->setToolTip(tr("Toggle full screen"));
+        connect(full, &QToolButton::clicked, ui->actionEnterFullScreen, &QAction::trigger);
+        m_player->addGasButton(full);
     }
     auto bar = new QToolBar(this);
     bar->setObjectName("gasTopBar");
     bar->setMovable(false);
+    bar->setFloatable(false);
     bar->setIconSize(QSize(20, 20));
-    bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     addToolBar(Qt::TopToolBarArea, bar);
 
     auto logo = new QLabel(bar);
@@ -2957,20 +3019,12 @@ void MainWindow::setupGasTopBar()
     logo->setContentsMargins(6, 0, 6, 0);
     bar->addWidget(logo);
     auto title = new QLabel(QStringLiteral("<b>GAS NGEDIT</b>"), bar);
-    title->setContentsMargins(0, 0, 16, 0);
+    title->setContentsMargins(0, 0, 12, 0);
     bar->addWidget(title);
-    auto dropDown = [bar](const QString &text, QMenu *menu) {
-        auto button = new QToolButton(bar);
-        button->setText(text);
-        button->setMenu(menu);
-        button->setPopupMode(QToolButton::InstantPopup);
-        bar->addWidget(button);
-    };
+
     // Fitur yang dibuang: cukup disembunyikan (pintasannya ikut nonaktif).
-    // Sebagian menu dihapus Shotcut di platform tertentu, jadi dicari lewat nama.
     QList<QAction *> removed{ui->actionHistory,
                              ui->actionNotes,
-                             ui->actionPreview360,
                              ui->actionAudioVideoDevice};
     for (auto name : {"menuLayout", "menuExternal"}) {
         if (auto menu = findChild<QMenu *>(name))
@@ -2989,7 +3043,8 @@ void MainWindow::setupGasTopBar()
 
     // Alat teknis dikumpulkan di menu "Lanjutan".
     auto advanced = new QMenu(tr("Advanced"), this);
-    QList<QAction *> technical{ui->actionOpenXML, ui->actionApplicationLog, ui->actionJobs};
+    QList<QAction *> technical{ui->actionApplicationLog, ui->actionJobs};
+    ui->actionOpenXML->setVisible(false); // rarely useful; its shortcut still works
     for (auto name : {"menuGpuAdapter", "menuDrawingMethod"}) {
         if (auto menu = findChild<QMenu *>(name))
             technical << menu->menuAction();
@@ -3004,28 +3059,15 @@ void MainWindow::setupGasTopBar()
     auto main = new QMenu(this);
     for (auto action : menuBar()->actions())
         main->addAction(action);
-    auto panel = [this, bar](const QIcon &icon, const QString &text, QDockWidget *dock) {
-        bar->addAction(icon, text, this, [dock]() {
-            dock->show();
-            dock->raise();
-        });
-    };
-    panel(ui->actionPlaylist->icon(), tr("Media"), m_playlistDock);
-    for (auto action : ui->menuNew->actions()) {
-        if (action->objectName() == "text")
-            bar->addAction(ui->actionOpenOther2->icon(), tr("Text"), action, &QAction::trigger);
-    }
-    panel(ui->actionFilters->icon(), tr("Effects"), m_filtersDock);
-    panel(ui->actionPlaylist->icon(), tr("Subtitles"), m_subtitlesDock);
-
-    auto spacer = new QWidget(bar);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    bar->addWidget(spacer);
     main->addSeparator();
     main->addAction(tr("Transform"), this, &MainWindow::addTransform);
     main->addAction(tr("Cut Silence"), this, &MainWindow::autoCutSilence);
-    main->addMenu(ui->menuProfile)->setText(tr("Ratio"));
-    main->addAction(ui->actionKeyboardShortcuts);
+    main->addAction(tr("Detect Beats"), this, &MainWindow::detectBeatsInSelection);
+    main->addAction(tr("Subtitles"), this, [this]() {
+        m_subtitlesDock->show();
+        m_subtitlesDock->raise();
+    });
+    main->addAction(tr("Version history..."), this, &MainWindow::showGasVersions);
     main->addMenu(ui->menuLanguage);
     auto info = main->addAction(tr("Show clip information"));
     info->setCheckable(true);
@@ -3037,11 +3079,109 @@ void MainWindow::setupGasTopBar()
         m_propertiesDock->hide();
         m_subtitlesDock->hide();
     });
-    dropDown(tr("Menu"), main);
-    panel(ui->actionEncode->icon(), tr("Export"), m_encodeDock);
-    bar->widgetForAction(bar->actions().constLast())
-        ->setStyleSheet("QToolButton { background: #7e4fb3; color: #ffffff; padding: 4px 16px; }"
-                        "QToolButton:hover { background: #9966cc; }");
+    auto menuButton = new QToolButton(bar);
+    menuButton->setText(tr("Menu"));
+    menuButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    menuButton->setMenu(main);
+    menuButton->setPopupMode(QToolButton::InstantPopup);
+    bar->addWidget(menuButton);
+    auto savedLabel = new QLabel(bar);
+    savedLabel->setObjectName("gasAutosavedLabel");
+    savedLabel->setStyleSheet("color:#8e8e98;padding-left:10px;");
+    bar->addWidget(savedLabel);
+
+    // Tengah: nama proyek.
+    auto left = new QWidget(bar);
+    left->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(left);
+    auto project = new QLabel(bar);
+    project->setObjectName("gasProjectName");
+    project->setStyleSheet("color:#ececf1;font-weight:600;");
+    bar->addWidget(project);
+    auto updateName = [this, project]() {
+        const QString name = QFileInfo(fileName()).completeBaseName();
+        project->setText(name.isEmpty() ? tr("Untitled") : name);
+        project->setToolTip(QDir::toNativeSeparators(fileName()));
+    };
+    updateName();
+    auto right = new QWidget(bar);
+    right->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(right);
+
+    // Undo / redo manual ada di deretan tombol timeline.
+    m_timelineDock->addUndoRedoButtons(undoStack());
+
+    // Rekam suara (voiceover) satu klik: merekam ke track di posisi garis putar.
+    if (auto record = Actions["timelineRecordAudioAction"]) {
+        auto micButton = new QToolButton(bar);
+        micButton->setDefaultAction(record);
+        micButton->setToolTip(tr("Record voiceover at the playhead"));
+        bar->addWidget(micButton);
+        bar->addSeparator();
+    }
+
+    // Small memory meter: helps decide when to lower the preview quality on a slower computer.
+    if (Gas::processMemoryMB() > 0) {
+        auto meter = new QLabel(bar);
+        meter->setToolTip(tr("Memory used by the app. If it keeps growing, lower the preview quality "
+                             "or close other programs."));
+        auto refreshMeter = [meter]() {
+            const int mb = Gas::processMemoryMB();
+            const char *color = mb > 3500 ? "#e5534b" : (mb > 2200 ? "#d9a441" : "#8e8e98");
+            meter->setStyleSheet(QStringLiteral("color:%1;padding:0 8px;").arg(QLatin1String(color)));
+            meter->setText(tr("RAM %1 MB").arg(mb));
+        };
+        refreshMeter();
+        auto meterTimer = new QTimer(meter);
+        connect(meterTimer, &QTimer::timeout, meter, refreshMeter);
+        meterTimer->start(3000);
+        bar->addWidget(meter);
+    }
+
+    auto searchButton = new QToolButton(bar);
+    searchButton->setText(tr("Search  Ctrl+K"));
+    searchButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    searchButton->setToolTip(tr("Quick search: type the name of a feature or effect and run it"));
+    searchButton->setStyleSheet("QToolButton { color:#a8a8b4; background:#26262c; border:1px solid #34343c;"
+                                " border-radius:12px; padding:3px 14px; }"
+                                "QToolButton:hover { color:#ffffff; border-color:#8b5cf6; }");
+    connect(searchButton, &QToolButton::clicked, this, &MainWindow::showGasPalette);
+    bar->addWidget(searchButton);
+    auto searchShortcut = new QAction(this);
+    searchShortcut->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
+    connect(searchShortcut, &QAction::triggered, this, &MainWindow::showGasPalette);
+    addAction(searchShortcut);
+
+    auto captionButton = new QToolButton(bar);
+    captionButton->setText(tr("Auto caption"));
+    captionButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    captionButton->setToolTip(tr("Turn speech in the timeline into subtitles automatically"));
+    connect(captionButton, &QToolButton::clicked, this, []() {
+        if (auto action = Actions["subtitleSpeechToTextAction"])
+            action->trigger();
+    });
+    bar->addWidget(captionButton);
+    auto settingsButton = new QToolButton(bar);
+    settingsButton->setText(tr("Settings"));
+    settingsButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    settingsButton->setToolTip(tr("Settings"));
+    connect(settingsButton, &QToolButton::clicked, this, &MainWindow::showGasSettings);
+    bar->addWidget(settingsButton);
+
+    auto exportButton = new QToolButton(bar);
+    exportButton->setText(tr("Export"));
+    exportButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    exportButton->setToolTip(tr("Export video (Ctrl+E)"));
+    exportButton->setStyleSheet(GasStyle::tint("QToolButton { background: #7e4fb3; color: #ffffff; padding: 5px 18px;"
+                                " font-weight: 600; border-radius: 6px; }"
+                                "QToolButton:hover { background: #9966cc; }"));
+    connect(exportButton, &QToolButton::clicked, this, []() { Gas::showExport(); });
+    bar->addWidget(exportButton);
+    auto exportShortcut = new QAction(this);
+    exportShortcut->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    connect(exportShortcut, &QAction::triggered, this, []() { Gas::showExport(); });
+    addAction(exportShortcut);
+
     // Menubar disembunyikan; aksinya didaftarkan ke jendela agar pintasan tetap jalan.
     std::function<void(const QList<QAction *> &)> keepShortcuts = [&](const QList<QAction *> &list) {
         for (auto action : list) {
@@ -3053,66 +3193,103 @@ void MainWindow::setupGasTopBar()
     keepShortcuts(menuBar()->actions());
     menuBar()->hide();
 
-    ui->menuSettings->addAction(ui->actionKeyboardShortcuts);
-    ui->menuSettings->addAction(tr("Discord Activity..."), this, [this]() {
-        bool ok = false;
-        const auto id = QInputDialog::getText(this,
-                                              "Discord",
-                                              "Application ID",
-                                              QLineEdit::Normal,
-                                              QSettings().value("discord/clientId").toString(),
-                                              &ok);
-        if (ok)
-            QSettings().setValue("discord/clientId", id.trimmed());
-    });
     startDiscord();
-    connect(undoStack(), &QUndoStack::indexChanged, this, [this]() {
+
+    // Track kosong dihapus otomatis. Undo/redo melangkah bersama klip yang memicunya,
+    // sehingga track hanya kembali bersama medianya.
+    auto previous = std::make_shared<int>(undoStack()->index());
+    connect(undoStack(), &QUndoStack::indexChanged, this, [this, previous](int index) {
+        auto stack = undoStack();
+        const int before = *previous;
+        *previous = index;
+        if (index < before && index < stack->count()
+            && dynamic_cast<const Gas::AutoRemoveTrackCommand *>(stack->command(index))) {
+            QTimer::singleShot(0, this, [stack, index]() {
+                if (stack->index() == index)
+                    stack->undo();
+            });
+            return;
+        }
+        if (index > before && index < stack->count()
+            && dynamic_cast<const Gas::AutoRemoveTrackCommand *>(stack->command(index))) {
+            QTimer::singleShot(0, this, [stack, index]() {
+                if (stack->index() == index)
+                    stack->redo();
+            });
+            return;
+        }
         QTimer::singleShot(0, this, &MainWindow::removeEmptyTracks);
     });
     setupGasPanels();
 
-    if (qApp->arguments().size() < 2)
+    // The job queue panel pops up whenever a background job starts (proxy files, export).
+    // GAS NGEDIT reports progress in its own windows, so keep the panel closed.
+    connect(&JOBS, &JobQueue::jobAdded, this, [this]() {
+        const auto jobs = JOBS.jobs();
+        if (!jobs.isEmpty() && jobs.last()->label().contains("proxy", Qt::CaseInsensitive))
+            showStatusMessage(tr("Large video found: making a lighter copy (proxy) in the background. "
+                                 "You can keep editing."), 8);
+        QTimer::singleShot(0, this, [this]() {
+            for (auto dock : findChildren<QDockWidget *>()) {
+                if (QByteArray(dock->metaObject()->className()) == "JobsDock")
+                    dock->hide();
+            }
+        });
+    });
+
+    // Keep the keyframe markers on timeline clips up to date (batched to stay light).
+    {
+        auto keyframeTimer = new QTimer(this);
+        keyframeTimer->setSingleShot(true);
+        keyframeTimer->setInterval(150);
+        connect(keyframeTimer, &QTimer::timeout, this, [this]() {
+            m_timelineDock->model()->refreshKeyframes();
+        });
+        connect(filterController(), &FilterController::filterChanged, keyframeTimer,
+                qOverload<>(&QTimer::start));
+        connect(undoStack(), &QUndoStack::indexChanged, keyframeTimer, qOverload<>(&QTimer::start));
+    }
+
+    // Show the start screen only when no project or file was given on the command line.
+    bool hasFile = false;
+    const auto args = qApp->arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        if (args[i] == "--appdata") {
+            ++i;
+        } else if (!args[i].startsWith('-')) {
+            hasFile = true;
+        }
+    }
+    if (!hasFile)
         QTimer::singleShot(500, this, &MainWindow::showStartScreen);
 }
 
 // Layar awal: proyek baru, buka berkas, atau lanjutkan yang terakhir.
 void MainWindow::showStartScreen()
 {
-    if (MLT.producer() || QApplication::activeModalWidget())
+    if (MLT.producer() || QApplication::activeModalWidget() || !Gas::StartScreen::shouldShow())
         return;
-    auto dialog = new QDialog(this);
+    auto dialog = new Gas::StartScreen(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(qApp->applicationName());
-    dialog->resize(520, 420);
-    auto layout = new QVBoxLayout(dialog);
-    auto create = new QPushButton(tr("New Project"), dialog);
-    create->setMinimumHeight(64);
-    create->setStyleSheet("QPushButton { background: #7e4fb3; color: #ffffff; font-size: 18px; }"
-                          "QPushButton:hover { background: #9966cc; }");
-    connect(create, &QPushButton::clicked, dialog, &QDialog::accept);
-    layout->addWidget(create);
-    auto openButton = new QPushButton(tr("Open File"), dialog);
-    connect(openButton, &QPushButton::clicked, this, [this, dialog]() {
-        dialog->accept();
-        ui->actionOpen->trigger();
+    connect(dialog, &Gas::StartScreen::openFile, this, [this]() { ui->actionOpen->trigger(); });
+    connect(dialog, &Gas::StartScreen::newProjectWithProfile, this, [this](const QString &profile) {
+        Settings.setPlayerProfile(profile);
+        setProfile(profile);
     });
-    layout->addWidget(openButton);
-    layout->addWidget(new QLabel(tr("Recent Projects"), dialog));
-    auto list = new QListWidget(dialog);
-    for (const auto &path : Settings.recent()) {
-        if (!QFileInfo::exists(path))
-            continue;
-        auto item = new QListWidgetItem(QFileInfo(path).fileName(), list);
-        item->setData(Qt::UserRole, path);
-        item->setToolTip(path);
-    }
-    connect(list, &QListWidget::itemActivated, this, [this, dialog](QListWidgetItem *item) {
-        const auto path = item->data(Qt::UserRole).toString();
-        dialog->accept();
+    connect(dialog, &Gas::StartScreen::openRecent, this, [this](const QString &path) {
         open(path);
     });
-    layout->addWidget(list);
+    connect(dialog, &Gas::StartScreen::openSettings, this, &MainWindow::showGasSettings);
     dialog->open();
+}
+
+void MainWindow::showGasSettings()
+{
+    Gas::SettingsDialog dialog(m_previewScaleGroup->actions(),
+                               ui->menuLanguage->actions(),
+                               ui->actionKeyboardShortcuts,
+                               this);
+    dialog.exec();
 }
 
 void MainWindow::setupActions()
@@ -3471,7 +3648,20 @@ void MainWindow::setCurrentFile(const QString &filename)
     }
     m_currentFile = newFile;
     updateWindowTitle();
+    if (auto label = findChild<QLabel *>("gasProjectName")) {
+        const QString name = QFileInfo(m_currentFile).completeBaseName();
+        label->setText(name.isEmpty() ? tr("Untitled") : name);
+        label->setToolTip(QDir::toNativeSeparators(m_currentFile));
+    }
     ui->actionShowProjectFolder->setDisabled(m_currentFile.isEmpty());
+    if (!m_currentFile.isEmpty()) {
+        // Remember what the project looks like, for the start screen list.
+        QTimer::singleShot(1500, this, [this, file = m_currentFile]() {
+            auto widget = qobject_cast<QQuickWidget *>(MLT.videoWidget());
+            if (file == m_currentFile && widget && widget->isVisible())
+                Gas::saveProjectThumbnail(widget->grabFramebuffer(), file);
+        });
+    }
 }
 
 void MainWindow::updateWindowTitle()
@@ -4611,41 +4801,7 @@ void MainWindow::changeTheme(const QString &theme)
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
 #endif
         QApplication::setStyle(kStyleFusion);
-        const QColor window("#1b1b1d"), base("#131315"), text("#ececf1"), accent("#9966cc");
-        QPalette p;
-        for (auto r : {QPalette::Window, QPalette::Button})
-            p.setColor(r, window);
-        for (auto r : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText,
-                       QPalette::ToolTipText})
-            p.setColor(r, text);
-        p.setColor(QPalette::Base, base);
-        p.setColor(QPalette::AlternateBase, QColor("#232326"));
-        p.setColor(QPalette::ToolTipBase, QColor("#2c2c30"));
-        p.setColor(QPalette::Highlight, accent);
-        p.setColor(QPalette::HighlightedText, QColor("#ffffff"));
-        p.setColor(QPalette::Link, accent);
-        p.setColor(QPalette::PlaceholderText, QColor("#7c7f8a"));
-        for (auto r : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText})
-            p.setColor(QPalette::Disabled, r, QColor("#5d606a"));
-        QApplication::setPalette(p);
-        qApp->setStyleSheet(QStringLiteral(
-            "QMainWindow::separator { background: #000000; width: 6px; height: 6px; }"
-            "QDialog, QMessageBox { background: #1b1b1d; }"
-            "QPushButton { background: #2c2c30; border: 0; border-radius: 6px; padding: 6px 16px; }"
-            "QPushButton:hover { background: #3b3350; }"
-            "QPushButton:default { background: #7e4fb3; color: #ffffff; }"
-            "QMenu { background: #232326; border: 1px solid #2c2c30; padding: 4px; }"
-            "QMenu::item { padding: 6px 24px; border-radius: 4px; }"
-            "QMenu::item:selected { background: #9966cc; color: #ffffff; }"
-            "QLineEdit, QPlainTextEdit, QTextEdit { background: #131315; border: 1px solid #2c2c30;"
-            " border-radius: 6px; padding: 3px; }"
-            "QDockWidget::title { background: #232326; padding: 9px;"
-            " border-top-left-radius: 8px; border-top-right-radius: 8px; }"
-            "QToolBar { border: 0; padding: 4px; spacing: 6px; }"
-            "QToolButton { border-radius: 6px; padding: 4px; }"
-            "QToolButton:hover { background: #2c2c30; }"
-            "QTabBar::tab { background: transparent; color: #9a9da8; padding: 6px 12px; }"
-            "QTabBar::tab:selected { color: #9966cc; border-bottom: 2px solid #9966cc; }"));
+        GasStyle::apply();
         QIcon::setThemeName(kThemeDark);
         ::qputenv("QT_QUICK_CONTROLS_CONF", ":/resources/qtquickcontrols2-dark.conf");
     }

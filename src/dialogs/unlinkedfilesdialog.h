@@ -46,6 +46,9 @@ private slots:
 
 private:
     bool lookInDir(const QDir &dir, bool recurse = false);
+    // GAS NGEDIT: cari berdasarkan nama file (cepat), sampai kedalaman tertentu.
+    int searchByName(const QStringList &roots, int maxDepth);
+    int outstandingCount() const;
 
     Ui::UnlinkedFilesDialog *ui;
 };

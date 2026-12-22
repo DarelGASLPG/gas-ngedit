@@ -16,6 +16,9 @@
  */
 
 #include "player.h"
+#include "gastr.h"
+
+#include <QTimer>
 
 #include "Logger.h"
 #include "actions.h"
@@ -26,7 +29,6 @@
 #include "settings.h"
 #include "widgets/audioscale.h"
 #include "widgets/docktoolbar.h"
-#include "widgets/newprojectfolder.h"
 #include "widgets/statuslabelwidget.h"
 #include "widgets/timespinbox.h"
 
@@ -130,10 +132,12 @@ Player::Player(QWidget *parent)
     glayout->addWidget(m_horizontalScroll, 1, 0);
     m_horizontalScroll->hide();
 
-    // Add the new project widget.
-    m_projectWidget = new NewProjectFolder(this);
-    vlayout->addWidget(m_projectWidget, 10);
-    vlayout->addStretch();
+    // Petunjuk saat belum ada media: pemilihan proyek ada di layar awal.
+    m_emptyHint = new QLabel(T("Add media to the timeline and the preview will appear here."), this);
+    m_emptyHint->setAlignment(Qt::AlignCenter);
+    m_emptyHint->setWordWrap(true);
+    m_emptyHint->setStyleSheet("color:#8e8e98;font-size:13px;");
+    vlayout->addWidget(m_emptyHint, 10);
 
     // Add the volume and signal level meter
     m_volumePopup = new QFrame(this, Qt::Popup);
@@ -924,7 +928,7 @@ void Player::reset()
     Actions["playerRewindAction"]->setDisabled(true);
     Actions["playerFastForwardAction"]->setDisabled(true);
     m_videoWidget->hide();
-    m_projectWidget->show();
+    m_emptyHint->show();
     m_previousIn = m_previousOut = -1;
 }
 
@@ -932,7 +936,7 @@ void Player::onProducerOpened(bool play)
 {
     if (!MLT.producer() || !MLT.producer()->is_valid())
         return;
-    m_projectWidget->hide();
+    m_emptyHint->hide();
     m_videoWidget->show();
     m_duration = MLT.producer()->get_length();
     setLoopRange(0, m_duration - 1);
@@ -1333,6 +1337,38 @@ void Player::showIdleStatus()
     } else {
         setStatusLabel("", -1, nullptr);
     }
+}
+
+// Hanya kontrol inti yang ditampilkan: lompat, putar/jeda, volume, waktu. Penggaris pemutar
+// hanya muncul saat melihat Sumber (untuk menandai titik awal/akhir), tidak di Proyek.
+void Player::applyGasLook()
+{
+    for (const char *key : {"playerRewindAction", "playerFastForwardAction"})
+        Actions[key]->setVisible(false);
+    for (auto action : m_optionsToolBar->actions()) {
+        auto widget = m_optionsToolBar->widgetForAction(action);
+        if (widget && widget != m_volumeButton && !widget->property("gasKeep").toBool())
+            action->setVisible(false);
+    }
+    m_inSelectedToolBar->hide();
+    auto update = [this]() { m_scrubber->setVisible(m_tabs->currentIndex() == SourceTabIndex); };
+    connect(m_tabs, &QTabBar::currentChanged, this, update);
+    update();
+    layoutToolbars();
+}
+
+void Player::addGasButton(QWidget *button)
+{
+    button->setProperty("gasKeep", true);
+    m_optionsToolBar->addWidget(button);
+    // The toolbar was sized before this button existed; make room for it.
+    QTimer::singleShot(0, this, [this]() {
+        m_optionsToolBar->setMinimumWidth(0);
+        m_optionsToolBar->adjustSize();
+        m_optionsToolBar->setMinimumWidth(m_optionsToolBar->sizeHint().width());
+        layoutToolbars();
+    });
+    layoutToolbars();
 }
 
 void Player::focusPositionSpinner() const

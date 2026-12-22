@@ -38,6 +38,7 @@ namespace Mlt {
 class Service;
 class Producer;
 class Filter;
+
 } // namespace Mlt
 
 class PresetsProxyModel : public QSortFilterProxyModel
@@ -56,6 +57,23 @@ public:
 
     void loadPresetFromProperties(Mlt::Properties &, bool isDefault = false);
     bool isExportInProgress() const;
+
+    // Used by the GAS NGEDIT export dialog.
+    struct GasExportOptions
+    {
+        int width{0};
+        int height{0};
+        double fps{0};
+        int videoKbps{0}; // 0 = automatic (quality based)
+        int audioKbps{192};
+        QString format{"mp4"}; // mp4, h265, webm, mp3
+        bool hardware{false};
+        bool parallel{true};
+        int speed{1}; // 0 fast, 1 balanced, 2 high quality
+    };
+    AbstractJob *gasExport(const QString &target, const GasExportOptions &options);
+    static bool gasHardwareAvailable();
+    bool gasMissingFiles();
 
 signals:
     void captureStateChanged(bool);

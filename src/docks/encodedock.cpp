@@ -1908,6 +1908,110 @@ void EncodeDock::on_encodeButton_clicked()
     }
 }
 
+bool EncodeDock::gasHardwareAvailable()
+{
+    return !Settings.encodeHardware().isEmpty();
+}
+
+bool EncodeDock::gasMissingFiles()
+{
+    Mlt::Producer *service = MAIN.multitrack();
+    if (!service)
+        return false;
+    QTemporaryFile tmp;
+    if (MAIN.fileName().isEmpty()) {
+        tmp.setFileTemplate(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                            + "/gas-check.XXXXXX");
+    } else {
+        tmp.setFileTemplate(QFileInfo(MAIN.fileName()).dir().filePath("gas-check.XXXXXX"));
+    }
+    if (!tmp.open())
+        return false;
+    const QString fileName = tmp.fileName();
+    MLT.saveXML(fileName, service, false, &tmp, false);
+    tmp.close();
+    MltXmlChecker checker;
+    return checker.check(fileName) == QXmlStreamReader::NoError
+           && checker.unlinkedFilesModel().rowCount() > 0;
+}
+
+AbstractJob *EncodeDock::gasExport(const QString &target, const GasExportOptions &o)
+{
+    if (!MLT.producer() || !MAIN.multitrack())
+        return nullptr;
+    // Always export the whole timeline.
+    for (int i = 0; i < ui->fromCombo->count(); ++i) {
+        if (ui->fromCombo->itemData(i).toString() == "timeline") {
+            ui->fromCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+    MLT.pause();
+
+    Mlt::Properties p;
+    const bool audioOnly = (o.format == "mp3");
+    if (o.format == "h265") {
+        p.set("f", "mp4");
+        p.set("vcodec", "libx265");
+        p.set("acodec", "aac");
+        p.set("preset", o.speed == 0 ? "ultrafast" : (o.speed == 2 ? "medium" : "veryfast"));
+    } else if (o.format == "webm") {
+        p.set("f", "webm");
+        p.set("vcodec", "libvpx-vp9");
+        p.set("acodec", "libopus");
+    } else if (audioOnly) {
+        p.set("f", "mp3");
+        p.set("acodec", "libmp3lame");
+        p.set("vn", 1);
+    } else {
+        p.set("f", "mp4");
+        p.set("vcodec", "libx264");
+        p.set("acodec", "aac");
+        p.set("preset", o.speed == 0 ? "veryfast" : (o.speed == 2 ? "slow" : "fast"));
+    }
+    p.set("ar", 48000);
+    p.set("channels", 2);
+    p.set("ab", QStringLiteral("%1k").arg(o.audioKbps).toUtf8().constData());
+    if (!audioOnly) {
+        if (o.width > 0 && o.height > 0) {
+            p.set("width", o.width);
+            p.set("height", o.height);
+            p.set("aspect", double(o.width) / o.height);
+        }
+        if (o.videoKbps > 0)
+            p.set("vb", QStringLiteral("%1k").arg(o.videoKbps).toUtf8().constData());
+        else
+            p.set("crf", o.format == "h265" ? (o.speed == 0 ? 29 : (o.speed == 2 ? 24 : 26))
+                                            : (o.speed == 0 ? 25 : (o.speed == 2 ? 20 : 23)));
+    }
+    ui->hwencodeCheckBox->setChecked(o.hardware && gasHardwareAvailable());
+    ui->parallelCheckbox->setChecked(o.parallel);
+    ui->dualPassCheckbox->setChecked(false);
+    loadPresetFromProperties(p);
+    if (!audioOnly) {
+        if (o.width > 0)
+            ui->widthSpinner->setValue(o.width);
+        if (o.height > 0)
+            ui->heightSpinner->setValue(o.height);
+        if (o.fps > 0)
+            ui->fpsSpinner->setValue(o.fps);
+    }
+
+    m_outputFilenames = QStringList(target);
+    MLT.purgeMemoryPool();
+    int threadCount = QThread::idealThreadCount();
+    if (threadCount > 2 && ui->parallelCheckbox->isChecked())
+        threadCount = qMin(threadCount - 1, Settings.isVulkan() ? 3 : 4);
+    else
+        threadCount = 1;
+    const int before = JOBS.jobs().size();
+    enqueueAnalysis();
+    enqueueMelt(m_outputFilenames, Settings.isMovit() ? -1 : -threadCount);
+    if (JOBS.jobs().size() <= before)
+        return nullptr;
+    return JOBS.jobs().last();
+}
+
 void EncodeDock::onAudioChannelsChanged()
 {
     setAudioChannels(MLT.audioChannels());

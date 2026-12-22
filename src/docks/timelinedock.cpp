@@ -32,6 +32,7 @@
 #include "dialogs/resourcedialog.h"
 #include "jobs/meltjob.h"
 #include "mainwindow.h"
+#include "gastr.h"
 #include "models/audiolevelstask.h"
 #include "models/multitrackmodel.h"
 #include "proxymanager.h"
@@ -65,6 +66,7 @@
 #include <QQuickWidget>
 #include <QSlider>
 #include <QToolBar>
+#include <QUndoStack>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -292,6 +294,8 @@ TimelineDock::TimelineDock(QWidget *parent)
     editMenu->addAction(Actions["timelineSplitAllTracksAction"]);
     editMenu->addAction(Actions["timelineAudioMixingAssistantAction"]);
     editMenu->addAction(Actions["timelineApplyCopiedFiltersAction"]);
+    editMenu->addAction(Actions["timelineCopyStyleAction"]);
+    editMenu->addAction(Actions["timelinePasteStyleAction"]);
     editMenu->addAction(Actions["timelineFreezeFrameAction"]);
     m_mainMenu->addMenu(editMenu);
     QMenu *viewMenu = new QMenu(tr("View"), this);
@@ -312,6 +316,32 @@ TimelineDock::TimelineDock(QWidget *parent)
 
     m_clipMenu = new QMenu(tr("Timeline Clip"), this);
     m_clipMenu->addAction(tr("Cut Silence"), this, []() { MAIN.cutSilenceInSelection(); });
+    {
+        auto colorMenu = m_clipMenu->addMenu(T("Clip color"));
+        struct Swatch { const char *name; const char *hex; };
+        static const Swatch swatches[] = {
+            {"Purple", "#7c5cbf"}, {"Blue", "#3b82c4"},   {"Teal", "#2f8f83"},
+            {"Green", "#5a9e4b"},  {"Yellow", "#c9a227"}, {"Orange", "#d17a2c"},
+            {"Red", "#c4534f"},    {"Pink", "#c75b9b"},   {"Gray", "#6b6b78"},
+        };
+        for (const auto &sw : swatches) {
+            QPixmap pix(14, 14);
+            pix.fill(QColor(sw.hex));
+            QString hex = QString::fromLatin1(sw.hex);
+            colorMenu->addAction(QIcon(pix), T(sw.name), this, [this, hex]() {
+                setSelectedClipsColor(hex);
+            });
+        }
+        colorMenu->addAction(T("Other color..."), this, [this]() {
+            QColor c = QColorDialog::getColor(QColor("#7c5cbf"), this, T("Clip color"));
+            if (c.isValid())
+                setSelectedClipsColor(c.name());
+        });
+        colorMenu->addSeparator();
+        colorMenu->addAction(T("Reset color"), this, [this]() { setSelectedClipsColor(QString()); });
+    }
+    m_clipMenu->addAction(Actions["timelineCopyStyleAction"]);
+    m_clipMenu->addAction(Actions["timelinePasteStyleAction"]);
     m_clipMenu->addSeparator();
     m_clipMenu->addAction(Actions["timelineCutAction"]);
     m_clipMenu->addAction(Actions["timelineCopyAction"]);
@@ -346,9 +376,9 @@ TimelineDock::TimelineDock(QWidget *parent)
     menuButton->setMenu(m_mainMenu);
     toolbar->addWidget(menuButton);
     toolbar->addSeparator();
+    m_toolbar = toolbar;
+    m_undoAnchor = Actions["timelineCutAction"];
     toolbar->addAction(Actions["timelineCutAction"]);
-    toolbar->addAction(Actions["timelineCopyAction"]);
-    toolbar->addAction(Actions["timelinePasteAction"]);
     toolbar->addSeparator();
 
     const auto action = Actions["timelineNewGenerator"];
@@ -365,19 +395,11 @@ TimelineDock::TimelineDock(QWidget *parent)
 
     toolbar->addAction(Actions["timelineAppendAction"]);
     toolbar->addAction(Actions["timelineDeleteAction"]);
-    toolbar->addAction(Actions["timelineLiftAction"]);
-    toolbar->addAction(Actions["timelineOverwriteAction"]);
     toolbar->addAction(Actions["timelineSplitAction"]);
     toolbar->addSeparator();
-    toolbar->addAction(Actions["timelineMarkerAction"]);
-    toolbar->addAction(Actions["timelinePrevMarkerAction"]);
-    toolbar->addAction(Actions["timelineNextMarkerAction"]);
     toolbar->addSeparator();
     toolbar->addAction(Actions["timelineSnapAction"]);
-    toolbar->addAction(Actions["timelineScrubDragAction"]);
     toolbar->addAction(Actions["timelineRippleAction"]);
-    toolbar->addAction(Actions["timelineRippleAllTracksAction"]);
-    toolbar->addAction(Actions["timelineRippleMarkersAction"]);
     toolbar->addSeparator();
     toolbar->addAction(Actions["timelineZoomOutAction"]);
     QSlider *zoomSlider = new QSlider();
@@ -402,26 +424,14 @@ TimelineDock::TimelineDock(QWidget *parent)
     toolbar->addAction(Actions["timelineZoomInAction"]);
     toolbar->addAction(Actions["timelineZoomFitAction"]);
     toolbar->addSeparator();
-    toolbar->addAction(Actions["timelineRecordAudioAction"]);
-    QList<QAction *> extra;
+    // Aksi yang tidak punya tombol di bilah ini tetap aktif lewat pintasannya.
     for (auto name : {"timelineCopyAction", "timelinePasteAction", "timelineLiftAction",
                       "timelineOverwriteAction", "timelineMarkerAction", "timelinePrevMarkerAction",
                       "timelineNextMarkerAction", "timelineScrubDragAction",
                       "timelineRippleAllTracksAction", "timelineRippleMarkersAction",
                       "timelineRecordAudioAction"})
-        extra << Actions[name];
-    // Disembunyikan hanya dari bilah ini; aksi dan pintasannya tetap aktif.
-    auto showExtra = [toolbar, extra](bool on) {
-        for (auto action : extra) {
-            if (auto widget = toolbar->widgetForAction(action)) {
-                for (auto holder : toolbar->actions()) {
-                    if (holder == action)
-                        widget->setMaximumWidth(on ? QWIDGETSIZE_MAX : 0);
-                }
-            }
-        }
-    };
-    showExtra(false);
+        if (auto hidden = Actions[name])
+            addAction(hidden);
     toolbar->addSeparator();
     toolbar->addAction(tr("Volume"), this, []() { MAIN.addClipFilter("audioGain", true); });
     toolbar->addAction(tr("Color"), this, [this]() {
@@ -438,15 +448,12 @@ TimelineDock::TimelineDock(QWidget *parent)
         QSettings().setValue("timeline/trackColors", colors);
         m_quickView.rootContext()->setContextProperty("gasTrackColors", colors);
     });
-    auto more = toolbar->addAction(tr("More"));
-    more->setCheckable(true);
-    for (auto action : toolbar->actions().mid(toolbar->actions().size() - 3)) {
+    for (auto action : toolbar->actions().mid(toolbar->actions().size() - 2)) {
         if (auto button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action))) {
             button->setToolButtonStyle(Qt::ToolButtonTextOnly);
             button->setMinimumWidth(button->fontMetrics().horizontalAdvance(action->text()) + 20);
         }
     }
-    connect(more, &QAction::toggled, this, showExtra);
     vboxLayout->setMenuBar(toolbar);
 
     qmlRegisterType<MultitrackModel>("Shotcut.Models", 1, 0, "MultitrackModel");
@@ -1796,6 +1803,18 @@ void TimelineDock::setupActions()
     });
     Actions.add("timelineApplyCopiedFiltersAction", action);
 
+    action = new QAction(T("Copy Clip Style"), this);
+    action->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C));
+    connect(action, &QAction::triggered, this, [&]() { copySelectedClipStyle(); });
+    addAction(action); // agar pintasan aktif walau menu klik kanan sedang tertutup
+    Actions.add("timelineCopyStyleAction", action);
+
+    action = new QAction(T("Paste Clip Style"), this);
+    action->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_V));
+    connect(action, &QAction::triggered, this, [&]() { pasteClipStyleToSelectedClips(); });
+    addAction(action);
+    Actions.add("timelinePasteStyleAction", action);
+
     action = new QAction(tr("Update Thumbnails"), this);
     action->setEnabled(false);
     connect(action, &QAction::triggered, this, [&]() {
@@ -2743,7 +2762,11 @@ void TimelineDock::showAudioMixingAssistantDialog()
 
 void TimelineDock::applyCopiedFiltersToSelectdClips()
 {
-    QString xmlToUse = QGuiApplication::clipboard()->text();
+    applyFiltersXmlToSelectedClips(QGuiApplication::clipboard()->text());
+}
+
+void TimelineDock::applyFiltersXmlToSelectedClips(QString xmlToUse)
+{
     if (MLT.isMltXml(xmlToUse) && xmlToUse.contains(kShotcutFiltersClipboard)) {
         if (!Settings.proxyEnabled()) {
             ProxyManager::filterXML(xmlToUse, "");
@@ -2759,6 +2782,56 @@ void TimelineDock::applyCopiedFiltersToSelectdClips()
         }
     }
     MAIN.undoStack()->push(command);
+}
+
+// Gaya klip = semua filter/efek (termasuk volume per klip) + warna klip, disalin sebagai satu paket.
+void TimelineDock::copySelectedClipStyle()
+{
+    QPoint source(-1, -1);
+    int validCount = 0;
+    foreach (auto point, selection()) {
+        if (!isBlank(point.y(), point.x()) && !isTransition(point.y(), point.x())) {
+            if (validCount++ == 0)
+                source = point;
+        }
+    }
+    if (validCount != 1) {
+        MAIN.showStatusMessage(T("Select one clip to copy its style"));
+        return;
+    }
+    auto info = m_model.getClipInfo(source.y(), source.x());
+    if (!info || !info->producer || !info->producer->is_valid())
+        return;
+    QScopedPointer<Mlt::Producer> producer(new Mlt::Producer(info->producer));
+    MLT.copyFilters(producer.data(), MLT.FILTER_INDEX_ALL);
+    m_styleFiltersXml = MLT.hasFiltersOnClipboard() ? MLT.filtersClipboardXML() : QString();
+    m_styleColor = QString::fromUtf8(info->producer->get("gasngedit:color"));
+    m_hasStyle = true;
+    // Tetap taruh filter di clipboard sistem agar bisa dipakai "Apply Copied Filters" bawaan juga.
+    if (!m_styleFiltersXml.isEmpty())
+        QGuiApplication::clipboard()->setText(m_styleFiltersXml);
+    MAIN.showStatusMessage(T("Clip style copied"));
+}
+
+void TimelineDock::pasteClipStyleToSelectedClips()
+{
+    if (!m_hasStyle) {
+        MAIN.showStatusMessage(T("Copy a clip style first"));
+        return;
+    }
+    int count = 0;
+    foreach (auto point, selection()) {
+        if (!isBlank(point.y(), point.x()) && !isTransition(point.y(), point.x()))
+            count++;
+    }
+    if (count == 0)
+        return;
+    MAIN.undoStack()->beginMacro(T("Paste clip style"));
+    if (!m_styleFiltersXml.isEmpty())
+        applyFiltersXmlToSelectedClips(m_styleFiltersXml);
+    setSelectedClipsColor(m_styleColor);
+    MAIN.undoStack()->endMacro();
+    MAIN.showStatusMessage(T("Clip style pasted"));
 }
 
 void TimelineDock::onShowFrame(const SharedFrame &frame)
@@ -5211,6 +5284,60 @@ void TimelineDock::onTransitionAdded(int trackIndex, int clipIndex, int position
     setSelection(QList<QPoint>() << QPoint(command->getTransitionIndex(), trackIndex));
 }
 
+
+// GAS NGEDIT: crossfade antara klip terpilih dan klip di sebelah kirinya (tanpa media cadangan).
+// Mengembalikan teks kesalahan (kosong bila berhasil).
+QString TimelineDock::gasAddDissolve(double seconds)
+{
+    const auto selected = selection();
+    if (selected.isEmpty())
+        return tr("Select a clip on the timeline first.");
+    const int clipIndex = selected.first().x();
+    const int trackIndex = selected.first().y();
+    if (clipIndex < 1)
+        return tr("There is no clip before the selected one.");
+    auto roleOf = [this, trackIndex](int index, int role) {
+        return m_model.data(m_model.index(index, 0, m_model.index(trackIndex)), role);
+    };
+    if (roleOf(clipIndex, MultitrackModel::IsBlankRole).toBool()
+        || roleOf(clipIndex, MultitrackModel::IsTransitionRole).toBool())
+        return tr("Select a clip, not an empty space or a transition.");
+    if (roleOf(clipIndex - 1, MultitrackModel::IsBlankRole).toBool())
+        return tr("The clips must touch each other. Remove the gap between them first.");
+    if (roleOf(clipIndex - 1, MultitrackModel::IsTransitionRole).toBool())
+        return tr("There is already a transition here.");
+    const int start = roleOf(clipIndex, MultitrackModel::StartRole).toInt();
+    const int previousLength = roleOf(clipIndex - 1, MultitrackModel::DurationRole).toInt();
+    const int currentLength = roleOf(clipIndex, MultitrackModel::DurationRole).toInt();
+    int frames = qRound(seconds * MLT.profile().fps());
+    frames = qMin(frames, qMin(previousLength, currentLength) - 2);
+    if (frames < 2)
+        return tr("The clips are too short for this transition.");
+    const int position = start - frames;
+    if (!m_model.addTransitionValid(trackIndex, trackIndex, clipIndex, position, false))
+        return tr("A transition cannot be added here.");
+    onTransitionAdded(trackIndex, clipIndex, position, false);
+    return QString();
+}
+
+// GAS NGEDIT: seret klip dari timeline lalu lepas di atas pustaka = tambahkan sumbernya ke pustaka.
+bool TimelineDock::gasDropClipToLibrary(int trackIndex, int clipIndex, int globalX, int globalY)
+{
+    auto *library = MAIN.findChild<QWidget *>("gasLibraryDock");
+    if (!library || !library->isVisible())
+        return false;
+    const QRect area(library->mapToGlobal(QPoint(0, 0)), library->size());
+    if (!area.contains(QPoint(globalX, globalY)))
+        return false;
+    auto info = m_model.getClipInfo(trackIndex, clipIndex);
+    if (!info || !info->producer || !info->producer->is_valid())
+        return true; // dilepas di pustaka: klip tidak dipindahkan
+    const QString file = Util::GetFilenameFromProducer(info->producer);
+    if (!file.isEmpty() && QFileInfo::exists(file) && MAIN.gasAddToLibrary)
+        MAIN.gasAddToLibrary(file);
+    return true;
+}
+
 void TimelineDock::onTimelineRightClicked()
 {
     m_mainMenu->popup(QCursor::pos());
@@ -5580,4 +5707,107 @@ void TimelineDock::stopRecording()
         }
         MAIN.undoStack()->endMacro();
     }
+}
+
+void TimelineDock::addUndoRedoButtons(QUndoStack *stack)
+{
+    if (!m_toolbar || !stack)
+        return;
+    auto make = [&](const char *icon, const QString &tip) {
+        auto button = new QToolButton(m_toolbar);
+        button->setIcon(QIcon::fromTheme(icon, QIcon(QStringLiteral(":/icons/oxygen/32x32/actions/%1.png")
+                                                       .arg(QLatin1String(icon)))));
+        button->setToolTip(tip);
+        button->setAutoRaise(true);
+        button->setEnabled(false);
+        return button;
+    };
+    auto undoButton = make("edit-undo", T("Undo (Ctrl+Z)"));
+    auto redoButton = make("edit-redo", T("Redo (Ctrl+Shift+Z)"));
+    connect(undoButton, &QToolButton::clicked, stack, &QUndoStack::undo);
+    connect(redoButton, &QToolButton::clicked, stack, &QUndoStack::redo);
+    connect(stack, &QUndoStack::canUndoChanged, undoButton, &QWidget::setEnabled);
+    connect(stack, &QUndoStack::canRedoChanged, redoButton, &QWidget::setEnabled);
+    connect(stack, &QUndoStack::undoTextChanged, undoButton, [undoButton](const QString &t) {
+        undoButton->setToolTip(t.isEmpty() ? T("Undo (Ctrl+Z)") : T("Undo: %1").arg(t));
+    });
+    connect(stack, &QUndoStack::redoTextChanged, redoButton, [redoButton](const QString &t) {
+        redoButton->setToolTip(t.isEmpty() ? T("Redo (Ctrl+Shift+Z)") : T("Redo: %1").arg(t));
+    });
+    undoButton->setEnabled(stack->canUndo());
+    redoButton->setEnabled(stack->canRedo());
+    m_toolbar->insertWidget(m_undoAnchor, undoButton);
+    m_toolbar->insertWidget(m_undoAnchor, redoButton);
+    m_toolbar->insertSeparator(m_undoAnchor);
+}
+
+namespace {
+// Mengganti warna beberapa klip sekaligus sebagai satu langkah Undo.
+class ClipColorCommand : public QUndoCommand
+{
+public:
+    struct Entry
+    {
+        int track;
+        int clip;
+        QString before;
+    };
+    ClipColorCommand(MultitrackModel &model, const QList<Entry> &entries, const QString &color)
+        : QUndoCommand(T("Change clip color"))
+        , m_model(model)
+        , m_entries(entries)
+        , m_color(color)
+    {}
+    void redo() override
+    {
+        for (const auto &e : m_entries)
+            apply(e.track, e.clip, m_color);
+    }
+    void undo() override
+    {
+        for (const auto &e : m_entries)
+            apply(e.track, e.clip, e.before);
+    }
+
+private:
+    void apply(int track, int clip, const QString &color)
+    {
+        auto info = m_model.getClipInfo(track, clip);
+        if (!info || !info->producer || !info->producer->is_valid())
+            return;
+        const QByteArray utf8 = color.toUtf8();
+        auto set = [&](Mlt::Properties &p) {
+            if (color.isEmpty())
+                p.clear("gasngedit:color");
+            else
+                p.set("gasngedit:color", utf8.constData());
+        };
+        set(*info->producer);
+        Mlt::Producer parent(info->producer->parent());
+        if (parent.is_valid())
+            set(parent);
+        auto idx = m_model.index(clip, 0, m_model.index(track));
+        emit m_model.dataChanged(idx, idx, {MultitrackModel::GasColorRole});
+        emit m_model.modified();
+    }
+    MultitrackModel &m_model;
+    QList<Entry> m_entries;
+    QString m_color;
+};
+} // namespace
+
+void TimelineDock::setSelectedClipsColor(const QString &color)
+{
+    QList<ClipColorCommand::Entry> entries;
+    for (const auto &point : selection()) {
+        auto info = m_model.getClipInfo(point.y(), point.x());
+        if (!info || !info->producer || !info->producer->is_valid())
+            continue;
+        if (isBlank(point.y(), point.x()) || isTransition(point.y(), point.x()))
+            continue;
+        entries.append({point.y(), point.x(), QString::fromUtf8(info->producer->get("gasngedit:color"))});
+    }
+    if (entries.isEmpty())
+        return;
+    MAIN.undoStack()->push(new ClipColorCommand(m_model, entries, color));
 }

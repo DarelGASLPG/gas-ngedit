@@ -16,6 +16,7 @@
  */
 
 #include "transcribeaudiodialog.h"
+#include "settings.h"
 
 #include "Logger.h"
 #include "dialogs/filedownloaddialog.h"
@@ -101,6 +102,9 @@ TranscribeAudioDialog::TranscribeAudioDialog(const QString &trackName, QWidget *
     // Try to set the default to the system language
     QString currentLangCode = QLocale::languageToCode(QLocale::system().language(),
                                                       QLocale::ISO639Part1);
+    // GAS NGEDIT: follow the language chosen in the app (Indonesian by default).
+    if (!Settings.language().isEmpty())
+        currentLangCode = Settings.language().left(2);
     for (int i = 0; i < m_lang->count(); i++) {
         if (m_lang->itemData(i).toString() == currentLangCode) {
             m_lang->setCurrentIndex(i);

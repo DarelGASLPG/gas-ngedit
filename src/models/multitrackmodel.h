@@ -21,6 +21,7 @@
 #include <MltPlaylist.h>
 #include <MltTractor.h>
 #include <QAbstractItemModel>
+#include <QVariantList>
 #include <QByteArray>
 #include <QList>
 #include <QPair>
@@ -106,6 +107,8 @@ public:
         GainEnabledRole,   /// track, clip
         IsAdjustmentRole,  /// clip only
         AudioRoleRole,     /// track only
+        KeyframesRole,     /// clip only: frames of keyframes in its filters
+        GasColorRole,      /// clip only: warna klip kustom (string, kosong = bawaan)
     };
 
     explicit MultitrackModel(QObject *parent = 0);
@@ -242,6 +245,7 @@ public slots:
     bool removeTransitionByTrimInValid(int trackIndex, int clipIndex, int delta);
     bool removeTransitionByTrimOutValid(int trackIndex, int clipIndex, int delta);
     void filterAddedOrRemoved(Mlt::Producer *producer);
+    void refreshKeyframes();
     void onFilterChanged(Mlt::Service *service);
     void reload(bool asynchronous = false);
     void replace(int trackIndex, int clipIndex, Mlt::Producer &clip, bool copyFilters = true);
@@ -287,6 +291,7 @@ private:
     void removeRegion(int trackIndex, int position, int length);
     void clearMixReferences(int trackIndex, int clipIndex);
     bool isFiltered(Mlt::Producer *producer = 0) const;
+    QVariantList keyframeFrames(Mlt::Producer *producer) const;
     int getDuration();
     void adjustServiceFilterDurations(Mlt::Service &service, int duration);
     bool warnIfInvalid(Mlt::Service &service);

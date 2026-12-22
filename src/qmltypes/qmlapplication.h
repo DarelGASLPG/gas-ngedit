@@ -49,7 +49,7 @@ public:
     static QmlApplication &singleton();
     static Qt::WindowModality dialogModality();
     static QPoint mousePos();
-    static QColor playheadColor() { return QColor(0xe0, 0x46, 0x4e); }
+    static QColor playheadColor() { return QColor(0xf3, 0xec, 0xff); }
     static QColor toolTipBaseColor();
     static QColor toolTipTextColor();
     static QString OS();
@@ -63,6 +63,7 @@ public:
     Q_INVOKABLE static int audioChannels();
     Q_INVOKABLE static QString getNextProjectFile(const QString &filename);
     Q_INVOKABLE static bool isProjectFolder();
+    Q_INVOKABLE static bool gasAnimations();
     static qreal devicePixelRatio();
     Q_INVOKABLE void showStatusMessage(const QString &message, int timeoutSeconds = 15);
     Q_INVOKABLE void showAddOnFiltersDialog();

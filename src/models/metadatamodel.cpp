@@ -17,6 +17,8 @@
 
 #include "metadatamodel.h"
 
+#include <QSet>
+
 #include "Logger.h"
 #include "controllers/filtercontroller.h"
 #include "mainwindow.h"
@@ -298,7 +300,14 @@ void MetadataModel::updateFilterMask(bool isClipProducer,
 unsigned InternalMetadataModel::computeFilterMask(const QmlMetadata *meta)
 {
     unsigned mask = 0;
-    if (meta->isHidden())
+    // GAS NGEDIT hides filters for 360/VR video and a few technical ones. Everything else,
+    // including all audio filters such as reverb, stays available.
+    const QString dirName = meta->path().dirName();
+    static const QSet<QString> kGasHidden{"avfilter.v360_vulkan",
+                                          "ambisonic_decoder",
+                                          "ambisonic_encoder",
+                                          "nosync"};
+    if (meta->isHidden() || dirName.startsWith("bigsh0t_") || kGasHidden.contains(dirName))
         mask |= MetadataModel::HiddenMaskBit;
     if (meta->isClipOnly())
         mask |= MetadataModel::clipOnlyMaskBit;

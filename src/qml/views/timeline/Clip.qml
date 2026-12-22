@@ -38,6 +38,8 @@ Rectangle {
     property bool isTransition: false
     property bool isAdjustment: false
     property bool isFiltered: false
+    property string gasColor: ''
+    property var keyframes: []
     property int fadeIn: 0
     property int fadeOut: 0
     property double gain: 0
@@ -88,23 +90,17 @@ Rectangle {
         const last = Math.min(Math.ceil(clipPxW / waveformMaxWidth), Math.ceil(Math.max(localRight, 0) / waveformMaxWidth));
         return Math.min(8, Math.max(0, last - waveformFirstTile));
     }
-    property color clipColor: isBlank ? 'transparent' : isTransition ? 'mediumpurple' : isAudio ? 'darkseagreen' : isAdjustment ? root.adjustmentClipColor : (typeof gasTrackColors !== "undefined" && gasTrackColors[trackIndex]) ? gasTrackColors[trackIndex] : root.shotcutBlue
-    readonly property real _cornerRadius: settings.timelineRoundedCorners ? 6 : 0
+    property color clipColor: isBlank ? 'transparent' : isTransition ? 'mediumpurple' : gasColor !== '' ? gasColor : isAudio ? '#2b6f6a' : isAdjustment ? root.adjustmentClipColor : (typeof gasTrackColors !== "undefined" && gasTrackColors[trackIndex]) ? gasTrackColors[trackIndex] : root.defaultTrackColors[trackIndex % root.defaultTrackColors.length]
+    readonly property real _cornerRadius: 7
     property real _roundLeft: {
         if (isBlank || !trackRoot || trackRoot.clipCount === 0)
             return 0;
-        if (index === 0)
-            return _cornerRadius;
-        const prev = trackRoot.clipAt(index - 1);
-        return (prev && prev.isBlank) ? _cornerRadius : 0;
+        return _cornerRadius;
     }
     property real _roundRight: {
         if (isBlank || !trackRoot)
             return 0;
-        if (index === trackRoot.clipCount - 1)
-            return _cornerRadius;
-        const next = trackRoot ? trackRoot.clipAt(index + 1) : null;
-        return (next && next.isBlank) ? _cornerRadius : 0;
+        return _cornerRadius;
     }
     readonly property real _leftRoundedInset: _roundLeft / 2
     readonly property real _rightRoundedInset: _roundRight / 2
@@ -206,8 +202,8 @@ Rectangle {
         }
     }
 
-    border.color: (selected || Drag.active || trackIndex != originalTrackIndex) ? group < 0 ? application.playheadColor : 'white' : 'black'
-    border.width: (isBlank && !selected) ? 0 : 1
+    border.color: (selected || Drag.active || trackIndex != originalTrackIndex) ? group < 0 ? '#ffffff' : application.playheadColor : Qt.rgba(0, 0, 0, 0.45)
+    border.width: (isBlank && !selected) ? 0 : (selected ? 2 : 1)
     clip: !offScreen && clipPxW < 4096
     color: clipColor
     gradient: offScreen ? null : clipGradient
@@ -255,7 +251,12 @@ Rectangle {
 
             PropertyChanges {
                 target: gradientStop
-                color: Qt.darker(clipColor)
+                color: Qt.lighter(clipColor, 1.3)
+            }
+
+            PropertyChanges {
+                target: gradientStop2
+                color: Qt.lighter(clipColor, 1.12)
             }
         }
     ]
@@ -373,6 +374,15 @@ Rectangle {
                 // single click
                 doubleClickTimer.isFirstRelease = false;
                 parent.y = 0;
+                // GAS NGEDIT: dropping a clip on the media library adds its source file there.
+                if (trackIndex === originalTrackIndex && (mouse.y < -10 || mouse.x < -10)) {
+                    var gp = mouseArea.mapToGlobal(mouse.x, mouse.y);
+                    if (timeline.gasDropClipToLibrary(trackIndex, index, gp.x, gp.y)) {
+                        parent.x = startX;
+                        parent.dropped(clipRoot);
+                        return;
+                    }
+                }
                 var delta = parent.x - startX;
                 // At low zoom, magnet snap may move by <1px while changing the
                 // frame. Commit when the frame changes, not only when abs(delta)>=1.
@@ -443,6 +453,37 @@ Rectangle {
         source: clipRoot.thumbnailsLoaded ? imagePath(inPoint) : ''
     }
 
+    // GAS NGEDIT: strip thumbnail penuh seperti editor modern. Hanya bingkai yang terlihat di layar yang dimuat.
+    Repeater {
+        id: thumbnailStrip
+
+        readonly property real tileWidth: Math.max(1, (clipRoot.height / 2 - clipRoot.border.width - 1) * 16 / 9)
+        readonly property int tileCount: (clipRoot.thumbnailsLoaded && !clipRoot.elided && !clipRoot.isBlank && !clipRoot.isAdjustment && !clipRoot.isAudio && !clipRoot.isTransition && settings.timelineShowThumbnails && clipRoot.height > 20) ? Math.min(1500, Math.max(0, Math.ceil((clipRoot.width - 2 * tileWidth - 2) / tileWidth))) : 0
+
+        model: tileCount
+
+        Image {
+            readonly property real tileX: clipRoot.border.width + clipRoot._leftRoundedInset + (index + 1) * thumbnailStrip.tileWidth
+            readonly property bool inView: (clipRoot.x + tileX + width) > tracksFlickable.contentX && (clipRoot.x + tileX) < (tracksFlickable.contentX + tracksFlickable.width)
+
+            x: tileX
+            y: clipRoot.border.width
+            width: Math.max(1, Math.min(thumbnailStrip.tileWidth, clipRoot.width - 2 * thumbnailStrip.tileWidth - 2 - index * thumbnailStrip.tileWidth))
+            height: clipRoot.height / 2 - clipRoot.border.width
+            fillMode: Image.PreserveAspectCrop
+            horizontalAlignment: Image.AlignLeft
+            asynchronous: true
+            cache: true
+            visible: status === Image.Ready
+            // Bingkai dibulatkan ke kelipatan 2^n supaya zoom kecil memakai ulang gambar yang sama
+            // (jauh lebih sedikit decode thumbnail saat zoom dan scroll).
+            readonly property real tileSpan: thumbnailStrip.tileWidth / timeScale * clipRoot.speed
+            readonly property int quantum: Math.pow(2, Math.floor(Math.log(Math.max(1, tileSpan / 2)) / Math.LN2))
+            readonly property int tileFrame: Math.min(clipRoot.outPoint, clipRoot.inPoint + Math.round(((index + 1) * tileSpan) / quantum) * quantum)
+            source: inView ? clipRoot.imagePath(tileFrame) : ''
+        }
+    }
+
     Loader {
         anchors.fill: parent
         active: !elided && isTransition
@@ -477,7 +518,7 @@ Rectangle {
         anchors.leftMargin: leftOffset
         anchors.rightMargin: rightOffset
         anchors.bottomMargin: parent.border.width
-        opacity: isTrackMute ? 0.2 : 0.7
+        opacity: isTrackMute ? 0.2 : (isAudio ? 0.8 : 0.5)
 
         Repeater {
             id: waveformRepeater
@@ -583,9 +624,10 @@ Rectangle {
     Rectangle {
         id: leftLabelBackground
 
-        color: 'lightgray'
+        color: 'black'
+        radius: 3
         visible: !elided && !isBlank && !isTransition
-        opacity: 0.7
+        opacity: 0.42
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.topMargin: parent.border.width
@@ -601,7 +643,9 @@ Rectangle {
         visible: !elided && !isBlank && !isTransition
         width: Math.min(implicitWidth, parent.width - leftLabelBackground.anchors.leftMargin - _rightRoundedInset - 2 * parent.border.width)
         font.pointSize: 8
-        color: 'black'
+        font.weight: Font.Medium
+        color: 'white'
+        leftPadding: 3
 
         anchors {
             top: parent.top
@@ -613,9 +657,10 @@ Rectangle {
     Rectangle {
         id: rightLabelBackground
 
-        color: 'lightgray'
+        color: 'black'
+        radius: 3
         visible: labelRight.visible
-        opacity: 0.7
+        opacity: 0.42
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.topMargin: parent.border.width
@@ -630,13 +675,32 @@ Rectangle {
         text: clipName
         visible: !elided && !isBlank && !isTransition && parent.width > (((settings.timelineShowThumbnails && !isAdjustment) ? 2 * outThumbnail.width : 0) + 3 * label.width)
         font.pointSize: 8
-        color: 'black'
+        font.weight: Font.Medium
+        color: 'white'
+        rightPadding: 3
 
         anchors {
             top: parent.top
             right: rightLabelBackground.right
             topMargin: parent.border.width + 1
             rightMargin: parent.border.width
+        }
+    }
+
+    // Keyframe markers: small diamonds where a filter has a keyframe (like CapCut).
+    Repeater {
+        model: (!elided && !isBlank && isFiltered) ? clipRoot.keyframes : []
+        Rectangle {
+            width: 8
+            height: 8
+            rotation: 45
+            radius: 1
+            color: '#d8b4fe'
+            border.color: '#2a1b3d'
+            border.width: 1
+            x: Math.max(7, Math.min(clipRoot.width - width - 7, Math.round(modelData * timeScale) - width / 2))
+            y: clipRoot.height - height - 8
+            z: 3
         }
     }
 
@@ -1007,7 +1071,7 @@ Rectangle {
             id: gradientStop
 
             position: 0
-            color: Qt.lighter(clipColor)
+            color: Qt.lighter(clipColor, 1.12)
         }
 
         GradientStop {
@@ -1020,7 +1084,7 @@ Rectangle {
 
     Rectangle {
         anchors.fill: parent
-        visible: settings.timelineRoundedCorners
+        visible: true
         color: 'transparent'
         border.color: clipRoot.border.color
         border.width: clipRoot.border.width

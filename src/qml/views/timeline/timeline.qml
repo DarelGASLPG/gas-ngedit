@@ -28,10 +28,12 @@ Rectangle {
     id: root
 
     property int headerWidth: multitrack.trackHeaderWidth
-    property color selectedTrackColor: Qt.rgba(0.8, 0.8, 0, 0.3)
+    property real snapGuideX: -1
+    property color selectedTrackColor: Qt.rgba(0.6, 0.4, 0.8, 0.3)
     property alias trackCount: tracksRepeater.count
     property bool stopScrolling: false
-    property color shotcutBlue: Qt.rgba(23 / 255, 92 / 255, 118 / 255, 1)
+    property color shotcutBlue: '#7a52a8'
+    property var defaultTrackColors: ['#7a52a8', '#5f63b5', '#9a5aa6', '#4f7db0', '#b0587f', '#6b4e9a']
     property color adjustmentClipColor: Qt.rgba(92 / 255, 72 / 255, 23 / 255, 1)
     property var dragDelta
     property int inlineAudioControlsThreshold: 60
@@ -102,6 +104,61 @@ Rectangle {
             scheduleZoomScroll(newContentX);
         for (let i = 0; i < tracksRepeater.count; i++)
             tracksRepeater.itemAt(i).redrawWaveforms(false);
+    }
+
+    // Zoom halus: langkah geometris (rasio tetap per putaran roda) sehingga tiap langkah terasa sama
+    // di semua tingkat zoom. Skala = nilai^3 + 0.01, jadi nilai dihitung ulang dari skala target.
+    property real zoomProgress: 0
+    property real zoomFromScale: 1
+    property real zoomFactor: 1
+    property real zoomEndScale: 1
+    property real zoomAnchorX: 0
+
+    function clampScale(scale) {
+        return Math.min(27, Math.max(0.0101, scale));
+    }
+
+    function zoomByFactor(factor, targetX) {
+        const scale = clampScale(multitrack.scaleFactor * factor);
+        setZoom(Math.pow(scale - 0.01, 1 / 3), targetX);
+    }
+
+    function animatedZoom(factor) {
+        const from = multitrack.scaleFactor;
+        const base = zoomAnim.running ? zoomEndScale : from;
+        const end = clampScale(base * factor);
+        if (Math.abs(end - from) < 1e-6)
+            return;
+        if (!application.gasAnimations()) {
+            zoomEndScale = end;
+            setZoom(Math.pow(end - 0.01, 1 / 3));
+            return;
+        }
+        zoomAnim.stop();
+        zoomFromScale = from;
+        zoomEndScale = end;
+        zoomFactor = end / from;
+        zoomAnchorX = 0;
+        zoomProgress = 0;
+        zoomAnim.start();
+    }
+
+    onZoomProgressChanged: {
+        if (zoomAnim.running) {
+            const scale = clampScale(zoomFromScale * Math.pow(zoomFactor, zoomProgress));
+            setZoom(Math.pow(scale - 0.01, 1 / 3), zoomAnchorX || undefined);
+        }
+    }
+
+    NumberAnimation {
+        id: zoomAnim
+
+        target: root
+        property: "zoomProgress"
+        from: 0
+        to: 1
+        duration: 130
+        easing.type: Easing.OutCubic
     }
 
     function adjustZoom(by, targetX) {
@@ -211,6 +268,35 @@ Rectangle {
                 drop.acceptProposedAction();
             }
             Logic.dropped();
+        }
+    }
+
+    // Friendly hint while the timeline is still empty.
+    Column {
+        anchors.centerIn: parent
+        spacing: 8
+        visible: trackCount === 0
+        z: 5
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: '\uFF0B'
+            font.pixelSize: 34
+            color: '#9966cc'
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr('Drag media from the Library here to start editing')
+            font.pixelSize: 15
+            color: '#c9c9d1'
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr('or double-click a media item to add it')
+            font.pixelSize: 12
+            color: '#8e8e98'
         }
     }
 
@@ -625,8 +711,15 @@ Rectangle {
 
                                 delegate: Rectangle {
                                     width: tracksContainer.width
-                                    color: (index === timeline.currentTrack) ? selectedTrackColor : (index % 2) ? activePalette.alternateBase : activePalette.base
+                                    color: (index === timeline.currentTrack) ? '#272230' : (index % 2) ? '#1d1d22' : '#202026'
                                     height: Logic.trackHeight()
+
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: 1
+                                        color: '#141418'
+                                    }
                                 }
                             }
                         }
@@ -738,21 +831,33 @@ Rectangle {
             }
 
             Rectangle {
+                id: snapGuide
+
+                visible: root.snapGuideX >= 0
+                color: '#c9a3ff'
+                opacity: 0.9
+                width: 2
+                height: root.height - horizontalScrollBar.height
+                x: root.snapToDevicePixel(root.snapGuideX - tracksFlickable.contentX) - 1
+                y: 0
+            }
+
+            Rectangle {
                 id: cursor
 
                 visible: timeline.position > -1
                 color: application.playheadColor
-                width: root.snapToDevicePixel(1)
+                width: root.snapToDevicePixel(2)
                 height: root.height - horizontalScrollBar.height
                 x: root.snapToDevicePixel(timeline.position * multitrack.scaleFactor - tracksFlickable.contentX)
                 y: 0
 
                 Rectangle {
-                    width: root.snapToDevicePixel(0.5)
+                    width: root.snapToDevicePixel(1)
                     height: parent.height
                     color: "black"
                     x: parent.width
-                    opacity: 0.5
+                    opacity: 0.25
                 }
             }
 
@@ -923,6 +1028,7 @@ Rectangle {
                 selectionContainer.visible = true;
             }
             onClipDropped: {
+                root.snapGuideX = -1;
                 scrollTimer.running = false;
                 bubbleHelp.hide();
                 selectionContainer.visible = false;
@@ -936,6 +1042,27 @@ Rectangle {
             onCheckSnap: clip => {
                 for (let i = 0; i < tracksRepeater.count; i++)
                     tracksRepeater.itemAt(i).snapClip(clip);
+                // GAS NGEDIT: garis panduan saat tepi klip menempel ke titik lain.
+                const left = clip.x;
+                const right = clip.x + clip.width;
+                const candidates = [0];
+                for (let t = 0; t < tracksRepeater.count; t++) {
+                    const track = tracksRepeater.itemAt(t);
+                    for (let c = 0; c < track.clipCount; c++) {
+                        const other = track.clipAt(c);
+                        if (other && other !== clip && !other.isBlank && !other.isTransition)
+                            candidates.push(other.clipPx, other.clipPx + other.clipPxW);
+                    }
+                }
+                candidates.push(timeline.position * multitrack.scaleFactor);
+                let guide = -1;
+                for (let k = 0; k < candidates.length; k++) {
+                    if (Math.abs(left - candidates[k]) < 0.75 || Math.abs(right - candidates[k]) < 0.75) {
+                        guide = candidates[k];
+                        break;
+                    }
+                }
+                root.snapGuideX = guide;
             }
 
             Image {
@@ -988,11 +1115,11 @@ Rectangle {
         }
 
         function onZoomIn() {
-            adjustZoom(0.0625);
+            animatedZoom(1.2);
         }
 
         function onZoomOut() {
-            adjustZoom(-0.0625);
+            animatedZoom(1 / 1.2);
         }
 
         function onZoomToFit() {

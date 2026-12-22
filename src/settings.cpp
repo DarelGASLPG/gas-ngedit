@@ -1844,7 +1844,7 @@ void ShotcutSettings::setExportRangeMarkers(bool b)
 
 bool ShotcutSettings::proxyEnabled() const
 {
-    return settings.value("proxy/enabled", false).toBool();
+    return settings.value("proxy/enabled", true).toBool();
 }
 
 void ShotcutSettings::setProxyEnabled(bool b)
@@ -2212,6 +2212,11 @@ void ShotcutSettings::reset()
 int ShotcutSettings::undoLimit() const
 {
     return settings.value("undoLimit", 50).toInt();
+}
+
+void ShotcutSettings::setUndoLimit(int limit)
+{
+    settings.setValue("undoLimit", qBound(5, limit, 1000));
 }
 
 bool ShotcutSettings::warnLowMemory() const

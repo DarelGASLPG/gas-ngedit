@@ -131,7 +131,7 @@ function onMouseWheel(wheel) {
     if ((wheel.modifiers === Qt.ControlModifier) || (wheel.modifiers === Qt.ShiftModifier)) {
         // Zoom
         if (wheel.modifiers & Qt.ControlModifier) {
-            adjustZoom(wheel.angleDelta.y / 2000, tracksFlickable.contentX + wheel.x)
+            zoomByFactor(Math.pow(1.0012, wheel.angleDelta.y), tracksFlickable.contentX + wheel.x)
         }
         if (wheel.modifiers & Qt.ShiftModifier) {
             n = (application.OS === 'macOS')? wheel.angleDelta.x : wheel.angleDelta.y

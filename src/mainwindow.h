@@ -23,6 +23,7 @@
 
 #include <QDateTime>
 #include <QMainWindow>
+#include <functional>
 #include <QMutex>
 #include <QNetworkAccessManager>
 #include <QScopedPointer>
@@ -69,7 +70,24 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
+    std::function<void(const QString &)> gasAddToLibrary;
+    // GAS NGEDIT: daftar perintah pustaka (efek, filter, transisi, caption...) untuk Ctrl+K dan Favorit.
+    struct GasCommand
+    {
+        QString key;
+        QString section;
+        QString label;
+        std::function<void()> run;
+    };
+    QList<GasCommand> gasCommands;
+    std::function<void()> gasRefreshFavorites;
+    void showGasPalette();
+    void showGasVersions();
+    void doVersionSnapshot();
+    QDateTime m_gasLastVersionTime;
+    int m_gasLastVersionUndoIndex = -1;
     void cutSilenceInSelection();
+    void detectBeatsInSelection();
     void addTransform();
     void addClipFilter(const QString &id, bool audioAllowed);
     enum LayoutMode { Custom = 0, Logging, Editing, Effects, Color, Audio, PlayerOnly };
@@ -88,12 +106,14 @@ public:
     Mlt::Playlist *playlist() const;
     bool isPlaylistValid() const;
     Mlt::Producer *multitrack() const;
+    void gasApplyPreviewScale(int scale);
     bool isMultitrackValid() const;
     void doAutosave();
     void setFullScreen(bool isFullScreen);
     QString untitledFileName() const;
     void setProfile(const QString &profile_name);
     QString fileName() const { return m_currentFile; }
+    EncodeDock *encodeDock() const { return m_encodeDock; }
     bool isSourceClipMyProject(QString resource = MLT.resource(), bool withDialog = true);
     bool keyframesDockIsVisible() const;
     Player *player() const { return m_player; }
@@ -188,6 +208,7 @@ private:
     void applyGasLayout();
     void setupGasTopBar();
     void showStartScreen();
+    void showGasSettings();
     void autoCutSilence();
     void setupGasPanels();
     std::unique_ptr<Mlt::Producer> gasClip();

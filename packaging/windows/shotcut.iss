@@ -16,16 +16,16 @@
 
 [Setup]
 AppVersion=YY.MM.DD
-AppPublisher=Meltytech
-AppName=Shotcut
+AppPublisher=GAS NGEDIT
+AppName=GAS NGEDIT
 WizardStyle=modern dynamic
-DefaultDirName={autopf}\Shotcut
-; Handled in NextButtonClick(wpSelectDir) after ensuring a \Shotcut subdirectory.
+DefaultDirName={autopf}\GAS NGEDIT
+; Handled in NextButtonClick(wpSelectDir) after ensuring a \GAS NGEDIT subdirectory.
 DirExistsWarning=no
 ; Since no icons will be created in "{group}", we don't need the wizard
 ; to ask for a Start Menu folder name:
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\shotcut.exe
+UninstallDisplayIcon={app}\gasngedit.exe
 LicenseFile=Shotcut\COPYING.txt
 Compression=lzma2
 SolidCompression=no
@@ -39,9 +39,9 @@ ArchitecturesAllowed=x64compatible
 ; done in "64-bit mode" on x64, meaning it should use the native
 ; 64-bit Program Files directory and the 64-bit view of the registry.
 ArchitecturesInstallIn64BitMode=x64compatible
-AppMutex="Meltytech Shotcut Running Mutex"
-OutputBaseFilename=shotcut-setup
-UninstallDisplayName=Shotcut
+AppMutex="GAS NGEDIT Running Mutex"
+OutputBaseFilename=gasngedit-setup
+UninstallDisplayName=GAS NGEDIT
 VersionInfoCopyright="Copyright (c) 2012-2026 Meltytech, LLC"
 WizardSmallImageFile="shotcut-logo-64.png"
 WizardSmallImageFileDynamicDark="shotcut-logo-64.png"
@@ -53,21 +53,21 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 en.StartMenu=Create Start Menu Shortcut
-en.AssociateMltXml=Associate *.mlt files with Shotcut
+en.AssociateMltXml=Associate *.mlt files with GAS NGEDIT
 en.DesktopIcon=Create Desktop Shortcut (Icon)
-en.ClearShotcutSettings=Remove Shotcut Settings From Registry
+en.ClearGasNgeditSettings=Remove GAS NGEDIT Settings From Registry
 en.RemoveOldProgramFiles=Remove Old Program Files
-en.InstallingShotcut=Installing Shotcut...
-en.StartShotcut=Start Shotcut
+en.InstallingGasNgedit=Installing GAS NGEDIT...
+en.StartGasNgedit=Start GAS NGEDIT
 
 [Tasks]
 Name: startMenu; Description: "{cm:StartMenu}"
 Name: associateExtension; Description: "{cm:AssociateMltXml}"; Check: IsAdminInstallMode
 Name: desktopIcon; Description: "{cm:DesktopIcon}"; Flags: unchecked
 Name: removeOldProgramFiles; Description: "{cm:RemoveOldProgramFiles}"; Check: CanRemoveOldProgramFiles
-Name: removeSettings; Description: "{cm:ClearShotcutSettings}"; Flags: unchecked
+Name: removeSettings; Description: "{cm:ClearGasNgeditSettings}"; Flags: unchecked
 
-; Only when upgrading an existing Shotcut installation in a "Shotcut"
+; Only when upgrading an existing GAS NGEDIT installation in a "GAS NGEDIT"
 ; directory, including files left by an installer this uninstaller no
 ; longer tracks. Remove that directory before the new tree is copied.
 [InstallDelete]
@@ -77,36 +77,36 @@ Type: filesandordirs; Name: "{app}"; Tasks: removeOldProgramFiles; Check: CanRem
 Source: "Shotcut\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs uninsremovereadonly
 
 [Icons]
-Name: "{autoprograms}\Shotcut"; Filename: "{app}\shotcut.exe"; Tasks: startMenu
-Name: "{autodesktop}\Shotcut"; Filename: "{app}\shotcut.exe"; Tasks: desktopIcon
+Name: "{autoprograms}\GAS NGEDIT"; Filename: "{app}\gasngedit.exe"; Tasks: startMenu
+Name: "{autodesktop}\GAS NGEDIT"; Filename: "{app}\gasngedit.exe"; Tasks: desktopIcon
 
 [Registry]
 ; Associate .mlt files (requires ChangesAssociations=yes)
-Root: HKCR; Subkey: ".mlt"; ValueType: string; ValueName: ""; ValueData: "Shotcut.mlt"; Flags: uninsdeletekey; Check: IsAdminInstallMode; Tasks: associateExtension
-Root: HKCR; Subkey: "Shotcut.mlt"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey; Check: IsAdminInstallMode; Tasks: associateExtension
-Root: HKCR; Subkey: "Shotcut.mlt\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\shotcut.exe"" ""%1"""; Check: IsAdminInstallMode; Tasks: associateExtension
-Root: HKCU; Subkey: "Software\Meltytech\Shotcut"; Tasks: removeSettings; AfterInstall: RemoveShotcutSettings()
+Root: HKCR; Subkey: ".mlt"; ValueType: string; ValueName: ""; ValueData: "GasNgedit.mlt"; Flags: uninsdeletekey; Check: IsAdminInstallMode; Tasks: associateExtension
+Root: HKCR; Subkey: "GasNgedit.mlt"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey; Check: IsAdminInstallMode; Tasks: associateExtension
+Root: HKCR; Subkey: "GasNgedit.mlt\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gasngedit.exe"" ""%1"""; Check: IsAdminInstallMode; Tasks: associateExtension
+Root: HKCU; Subkey: "Software\GASNGEDIT\GasNgedit"; Tasks: removeSettings; AfterInstall: RemoveGasNgeditSettings()
 
 [Run]
-Filename: "{app}\shotcut.exe"; Description: "{cm:StartShotcut}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\gasngedit.exe"; Description: "{cm:StartGasNgedit}"; Flags: postinstall nowait skipifsilent
 
 [Code]
 var
   DownloadPage: TDownloadWizardPage;
 
-procedure RemoveShotcutSettings();
+procedure RemoveGasNgeditSettings();
 begin
-  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Meltytech\Shotcut');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\GASNGEDIT\GasNgedit');
 end;
 
-function IsShotcutInstallDir(const Dir: String): Boolean;
+function IsGasNgeditInstallDir(const Dir: String): Boolean;
 begin
   Result := FileExists(AddBackslash(Dir) + 'shotcut.exe');
 end;
 
-function HasShotcutDirName(const Dir: String): Boolean;
+function HasGasNgeditDirName(const Dir: String): Boolean;
 begin
-  Result := CompareText(ExtractFileName(RemoveBackslashUnlessRoot(Dir)), 'Shotcut') = 0;
+  Result := CompareText(ExtractFileName(RemoveBackslashUnlessRoot(Dir)), 'GAS NGEDIT') = 0;
 end;
 
 function IsSameDir(const Dir, ConstantName: String): Boolean;
@@ -123,18 +123,18 @@ var
 begin
   Result := False;
   Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  if not IsShotcutInstallDir(Dir) then
+  if not IsGasNgeditInstallDir(Dir) then
     Exit;
-  { Require an existing Shotcut installation inside a "Shotcut" directory,
-    and refuse redirected user folders even if named "Shotcut". }
+  { Require an existing GAS NGEDIT installation inside a "GAS NGEDIT" directory,
+    and refuse redirected user folders even if named "GAS NGEDIT". }
   Result :=
-    HasShotcutDirName(Dir) and
+    HasGasNgeditDirName(Dir) and
     (not IsSameDir(Dir, '{userdocs}')) and
     (not IsSameDir(Dir, '{commondocs}')) and
     (not IsSameDir(Dir, '{userdesktop}')) and
     (not IsSameDir(Dir, '{commondesktop}'));
   if not Result then
-    Log('Not removing "' + Dir + '" because it is not a Shotcut application directory');
+    Log('Not removing "' + Dir + '" because it is not a GAS NGEDIT application directory');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -145,12 +145,12 @@ begin
   if CurPageID = wpSelectDir then
   begin
     Dir := RemoveBackslashUnlessRoot(WizardDirValue);
-    if (not IsShotcutInstallDir(Dir)) and (not HasShotcutDirName(Dir)) then
+    if (not IsGasNgeditInstallDir(Dir)) and (not HasGasNgeditDirName(Dir)) then
     begin
-      Dir := AddBackslash(Dir) + 'Shotcut';
+      Dir := AddBackslash(Dir) + 'GAS NGEDIT';
       WizardForm.DirEdit.Text := Dir;
     end;
-    if DirExists(Dir) and (not IsShotcutInstallDir(Dir)) then
+    if DirExists(Dir) and (not IsGasNgeditInstallDir(Dir)) then
     begin
       Result :=
         SuppressibleMsgBox(
@@ -184,7 +184,7 @@ begin
 
   CustomStatusLabel := TNewStaticText.Create(WizardForm);
   CustomStatusLabel.Parent := WizardForm.InstallingPage;
-  CustomStatusLabel.Caption := ExpandConstant('{cm:InstallingShotcut}');
+  CustomStatusLabel.Caption := ExpandConstant('{cm:InstallingGasNgedit}');
   CustomStatusLabel.Font.Size := CustomStatusLabel.Font.Size + 4;
   CustomStatusLabel.Font.Style := [fsBold];
   CustomStatusLabel.AutoSize := True;
@@ -200,7 +200,7 @@ begin
   if CurPageID = wpInstalling then
   begin;
     Log('Removing old installer registry keys');
-    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Shotcut');
-    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE, 'SOFTWARE\Shotcut');
+    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GAS NGEDIT');
+    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE, 'SOFTWARE\GAS NGEDIT');
   end;
 end;

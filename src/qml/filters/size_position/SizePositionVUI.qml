@@ -56,6 +56,32 @@ Shotcut.VuiBase {
         rectangle.enabled = position <= 0 || (position >= (filter.animateIn - 1) && position <= (filter.duration - filter.animateOut)) || position >= (filter.duration - 1);
     }
 
+    // Gerakan mouse datang lebih cepat daripada yang bisa dirender; tulis ke filter paling banyak
+    // sekali per 33 ms (sekitar 30 kali per detik). Nilai terakhir selalu ikut tertulis.
+    property bool pendingWrite: false
+
+    function scheduleSetFilter() {
+        if (writeTimer.running) {
+            pendingWrite = true;
+        } else {
+            setFilter(getPosition());
+            writeTimer.start();
+        }
+    }
+
+    Timer {
+        id: writeTimer
+        interval: 33
+        repeat: false
+        onTriggered: {
+            if (pendingWrite) {
+                pendingWrite = false;
+                setFilter(getPosition());
+                writeTimer.start();
+            }
+        }
+    }
+
     function setFilter(position) {
         blockUpdate = true;
         var rect = rectangle.rectangle;
@@ -84,7 +110,9 @@ Shotcut.VuiBase {
                 filter.set(rectProperty, filter.getRect(endValue), filter.duration - 1);
             }
         } else if (filter.keyframeCount(rectProperty) <= 0) {
+            filter.blockSignals = true;
             filter.resetProperty(rectProperty);
+            filter.blockSignals = false;
             filter.set(rectProperty, filter.getRect(middleValue));
         } else if (position !== null) {
             filter.set(rectProperty, filterRect, position);
@@ -244,11 +272,11 @@ Shotcut.VuiBase {
                 withRotation: !!rotationProperty
                 widthScale: video.rect.width / profile.width
                 heightScale: video.rect.height / profile.height
-                handleSize: Math.max(Math.round(8 / zoom), 4)
+                handleSize: Math.max(Math.round(12 / zoom), 8)
                 borderSize: Math.max(Math.round(1.33 / zoom), 1)
                 onWidthScaleChanged: setHandles(filterRect)
                 onHeightScaleChanged: setHandles(filterRect)
-                onRectChanged: setFilter(getPosition())
+                onRectChanged: scheduleSetFilter()
                 onRotated: (degrees, mouse) => {
                     if (!(mouse.modifiers & Qt.AltModifier))
                         degrees = snapRotation(degrees, 4) % 360;

@@ -191,8 +191,14 @@ void MainWindow::removeEmptyTracks()
     auto stack = undoStack();
     if (!stack->count() || stack->index() != stack->count())
         return;
-    if (dynamic_cast<const Timeline::AddTrackCommand *>(stack->command(stack->count() - 1)))
+    // A track the user just added stays, even though it is still empty.
+    const auto last = stack->command(stack->count() - 1);
+    if (dynamic_cast<const Timeline::AddTrackCommand *>(last))
         return;
+    for (int c = 0; c < last->childCount(); ++c) {
+        if (dynamic_cast<const Timeline::AddTrackCommand *>(last->child(c)))
+            return;
+    }
     auto model = m_timelineDock->model();
     for (int i = 0; i < model->trackList().size(); ++i) {
         const auto &track = model->trackList()[i];
@@ -208,7 +214,7 @@ void MainWindow::removeEmptyTracks()
             videos += other.type == VideoTrackType;
         if (track.type == VideoTrackType && videos < 2)
             continue;
-        stack->push(new Timeline::RemoveTrackCommand(*model, i));
+        stack->push(new Gas::AutoRemoveTrackCommand(*model, i));
         return; // trek berikutnya ditangani pada sinyal selanjutnya
     }
 }
@@ -287,4 +293,101 @@ void MainWindow::startDiscord()
         }
     });
     retry->start(5000);
+}
+
+// Deteksi ketukan musik pada klip terpilih: ffmpeg mengurai audio, lalu puncak energi dijadikan marker.
+void MainWindow::detectBeatsInSelection()
+{
+    const auto selected = m_timelineDock->selection();
+    const int track = selected.isEmpty() ? m_timelineDock->currentTrack() : selected.first().y();
+    if (track < 0 || track >= m_timelineDock->model()->trackList().size())
+        return;
+    const int clip = selected.isEmpty() ? m_timelineDock->model()->clipIndex(track,
+                                                                             m_timelineDock->position())
+                                        : selected.first().x();
+    auto info = m_timelineDock->model()->getClipInfo(track, clip);
+    const QString service = info && info->producer
+                                ? QString::fromLatin1(info->producer->get("mlt_service"))
+                                : QString();
+    if (!service.startsWith("avformat")) {
+        showStatusMessage(tr("Select a normal video or audio clip"));
+        return;
+    }
+    bool ok = false;
+    const int sensitivity = QInputDialog::getInt(this,
+                                                 tr("Detect Beats"),
+                                                 tr("Sensitivity (1 = only strong beats, 10 = many beats)"),
+                                                 QSettings().value("beats/sensitivity", 5).toInt(),
+                                                 1,
+                                                 10,
+                                                 1,
+                                                 &ok);
+    if (!ok)
+        return;
+    QSettings().setValue("beats/sensitivity", sensitivity);
+    const QString file = QString::fromUtf8(info->producer->get("resource"));
+    const double fps = MLT.profile().fps();
+    const int in = info->frame_in;
+    const int out = info->frame_out;
+    const int start = info->start;
+    const QDir appDir(qApp->applicationDirPath());
+    QString ffmpeg = appDir.filePath("ffmpeg");
+    if (!QFileInfo::exists(ffmpeg) && !QFileInfo::exists(ffmpeg + ".exe"))
+        ffmpeg = "ffmpeg";
+    auto process = new QProcess(this);
+    showStatusMessage(tr("Looking for beats..."));
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            showStatusMessage(tr("FFmpeg failed to start"));
+            process->deleteLater();
+        }
+    });
+    connect(process,
+            &QProcess::finished,
+            this,
+            [this, process, track, clip, start, in, out, fps, sensitivity](int code) {
+                process->deleteLater();
+                const QByteArray raw = process->readAllStandardOutput();
+                if (code != 0 || raw.size() < 4000) {
+                    showStatusMessage(tr("This file has no readable audio"));
+                    return;
+                }
+                // Berubah selama analisis? Batalkan.
+                auto now = m_timelineDock->model()->getClipInfo(track, clip);
+                if (!now || now->start != start || now->frame_in != in || now->frame_out != out)
+                    return;
+                const auto beats = Gas::findBeats(reinterpret_cast<const short *>(raw.constData()),
+                                                  raw.size() / 2,
+                                                  11025,
+                                                  sensitivity);
+                if (beats.size() < 2) {
+                    showStatusMessage(tr("No clear beat found"));
+                    return;
+                }
+                auto markers = m_timelineDock->markersModel();
+                undoStack()->beginMacro(tr("Detect Beats"));
+                int n = 0;
+                for (double t : beats) {
+                    Markers::Marker marker;
+                    marker.text = QString::number(++n);
+                    marker.color = (n - 1) % 4 == 0 ? QColor("#c9a3ff") : QColor("#8b5cf6");
+                    marker.start = start + qRound(t * fps);
+                    marker.end = marker.start;
+                    if (markers->markerIndexForPosition(marker.start) < 0)
+                        markers->append(marker);
+                }
+                undoStack()->endMacro();
+                QList<double> gaps;
+                for (int i = 1; i < beats.size(); ++i)
+                    gaps << beats[i] - beats[i - 1];
+                std::sort(gaps.begin(), gaps.end());
+                const double bpm = 60.0 / gaps[gaps.size() / 2];
+                showStatusMessage(tr("%1 beats marked, about %2 BPM").arg(beats.size()).arg(qRound(bpm)));
+            });
+    process->start(ffmpeg,
+                   {"-nostdin", "-hide_banner", "-nostats", "-loglevel", "error",
+                    "-ss", QString::number(in / fps, 'f', 3),
+                    "-t", QString::number((out - in + 1) / fps, 'f', 3),
+                    "-i", file, "-vn", "-ac", "1", "-ar", "11025",
+                    "-af", "lowpass=f=500", "-f", "s16le", "-"});
 }

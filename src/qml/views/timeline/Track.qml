@@ -139,6 +139,8 @@ Rectangle {
             isTransition: typeof model.isTransition !== 'undefined' ? model.isTransition : false
             isAdjustment: typeof model.isAdjustment !== 'undefined' ? model.isAdjustment : false
             isFiltered: typeof model.filtered !== 'undefined' ? model.filtered : false
+            gasColor: typeof model.gasColor !== 'undefined' ? model.gasColor : ''
+            keyframes: typeof model.keyframes !== 'undefined' ? model.keyframes : []
             height: trackRoot.height
             trackIndex: trackRoot.DelegateModel.itemsIndex
             fadeIn: typeof model.fadeIn !== 'undefined' ? model.fadeIn : 0

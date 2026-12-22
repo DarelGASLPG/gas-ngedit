@@ -150,6 +150,9 @@ add_executable(shotcut WIN32 MACOSX_BUNDLE
   openotherdialog.cpp openotherdialog.h
   openotherdialog.ui
   player.cpp player.h
+  gasinspector.cpp gasinspector.h gastr.h gasstyle.h
+  gasexportdialog.cpp gasexportdialog.h
+  gassettings.cpp gassettings.h gasundo.h gasmeter.h gasanim.h
   proxymanager.cpp proxymanager.h
   proxyencode.cpp proxyencode.h
   qmltypes/colordialog.h qmltypes/colordialog.cpp

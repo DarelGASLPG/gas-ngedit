@@ -487,6 +487,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeFDiagCursor
@@ -550,6 +551,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeVerCursor
@@ -591,6 +593,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeVerCursor
@@ -632,6 +635,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeHorCursor
@@ -673,6 +677,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeHorCursor
@@ -714,6 +719,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeBDiagCursor
@@ -773,6 +779,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeBDiagCursor
@@ -832,6 +839,7 @@ Item {
         border.color: Qt.rgba(0, 0, 0, item.enabled ? 0.4 : 0.2)
 
         MouseArea {
+            anchors.margins: -6
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.SizeFDiagCursor

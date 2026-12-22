@@ -37,6 +37,8 @@ class TrimCommand;
 } // namespace Timeline
 class UndoHelper;
 class QMenu;
+class QToolBar;
+class QUndoStack;
 
 class TimelineDock : public QDockWidget
 {
@@ -65,6 +67,8 @@ public:
     void setPosition(int position);
     Mlt::Producer producerForClip(int trackIndex, int clipIndex);
     int clipIndexAtPlayhead(int trackIndex = -1);
+    QString gasAddDissolve(double seconds);
+    Q_INVOKABLE bool gasDropClipToLibrary(int trackIndex, int clipIndex, int globalX, int globalY);
     int clipIndexAtPosition(int trackIndex, int position);
     void chooseClipAtPosition(int position, int &trackIndex, int &clipIndex);
     void setCurrentTrack(int currentTrack);
@@ -233,6 +237,12 @@ protected:
     void keyPressEvent(QKeyEvent *event);
     void keyReleaseEvent(QKeyEvent *event);
 
+public:
+    // Tombol undo/redo manual di deretan tombol timeline.
+    void addUndoRedoButtons(QUndoStack *stack);
+    // Warna klip kustom untuk klip yang dipilih (string kosong = kembali ke bawaan).
+    void setSelectedClipsColor(const QString &color);
+
 private:
     bool isBlank(int trackIndex, int clipIndex);
     bool clipsAreSelected();
@@ -248,10 +258,18 @@ private:
     bool isMultitrackValid() { return m_model.tractor() && !m_model.trackList().empty(); }
     void reportSelectionChange();
     void applyCopiedFiltersToSelectdClips();
+    void applyFiltersXmlToSelectedClips(QString xml);
+    void copySelectedClipStyle();
+    void pasteClipStyleToSelectedClips();
+    QString m_styleFiltersXml;
+    QString m_styleColor;
+    bool m_hasStyle{false};
     void insertOrOverwriteDrop(int trackIndex, int position, const QString &xml);
     void freezeFrame();
     void addGenerator(QWidget *widget);
 
+    QToolBar *m_toolbar{nullptr};
+    QAction *m_undoAnchor{nullptr};
     QQuickWidget m_quickView;
     MultitrackModel m_model;
     MarkersModel m_markersModel;

@@ -58,6 +58,83 @@ void UnlinkedFilesDialog::setModel(QStandardItemModel &model)
     model.setHorizontalHeaderLabels(headers);
     ui->tableView->setModel(&model);
     ui->tableView->resizeColumnsToContents();
+
+    // GAS NGEDIT: langsung cari di folder terakhir dipakai dan folder tempat file lama berada.
+    QStringList roots;
+    roots << Settings.openPath() << Settings.savePath();
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const QFileInfo info(model.data(model.index(row, MltXmlChecker::MissingColumn)).toString());
+        if (info.dir().exists())
+            roots << info.absolutePath();
+    }
+    roots.removeDuplicates();
+    searchByName(roots, 3);
+}
+
+int UnlinkedFilesDialog::outstandingCount() const
+{
+    int outstanding = 0;
+    const QAbstractItemModel *model = ui->tableView->model();
+    for (int row = 0; row < model->rowCount(); ++row) {
+        const QModelIndex replacementIndex = model->index(row, MltXmlChecker::ReplacementColumn);
+        if (model->data(replacementIndex, MltXmlChecker::ShotcutHashRole).isNull())
+            ++outstanding;
+    }
+    return outstanding;
+}
+
+int UnlinkedFilesDialog::searchByName(const QStringList &roots, int maxDepth)
+{
+    QAbstractItemModel *model = ui->tableView->model();
+    if (!model)
+        return 0;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QList<QPair<QString, int>> queue;
+    for (const auto &root : roots)
+        if (!root.isEmpty() && QDir(root).exists())
+            queue.append({root, 0});
+    int visitedFiles = 0;
+    int found = 0;
+    for (int i = 0; i < queue.size() && outstandingCount() > 0 && visitedFiles < 40000; ++i) {
+        const QDir dir(queue[i].first);
+        const int depth = queue[i].second;
+        const auto files = dir.entryList(QDir::Files | QDir::Readable | QDir::NoDotAndDotDot);
+        visitedFiles += files.size();
+        for (const auto &fileName : files) {
+            for (int row = 0; row < model->rowCount(); ++row) {
+                const QModelIndex replacementIndex = model->index(row, MltXmlChecker::ReplacementColumn);
+                if (!model->data(replacementIndex, MltXmlChecker::ShotcutHashRole).isNull())
+                    continue;
+                const QModelIndex missingIndex = model->index(row, MltXmlChecker::MissingColumn);
+                const QFileInfo missingInfo(model->data(missingIndex).toString());
+                if (QString::compare(fileName, missingInfo.fileName(), Qt::CaseInsensitive) != 0)
+                    continue;
+                const QString path = dir.absoluteFilePath(fileName);
+                const QString hash = Util::getFileHash(path);
+                const bool same = hash == model->data(missingIndex, MltXmlChecker::ShotcutHashRole).toString();
+                model->setData(missingIndex,
+                               QIcon(same ? ":/icons/oxygen/32x32/status/task-complete.png"
+                                          : ":/icons/oxygen/32x32/status/task-attempt.png"),
+                               Qt::DecorationRole);
+                const QString native = QDir::toNativeSeparators(path);
+                model->setData(replacementIndex, native);
+                model->setData(replacementIndex, native, Qt::ToolTipRole);
+                model->setData(replacementIndex, hash, MltXmlChecker::ShotcutHashRole);
+                ++found;
+                break;
+            }
+        }
+        if (depth < maxDepth) {
+            const auto subdirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable);
+            for (const auto &sub : subdirs)
+                queue.append({dir.absoluteFilePath(sub), depth + 1});
+        }
+        if (i % 20 == 0)
+            QCoreApplication::processEvents();
+    }
+    QApplication::restoreOverrideCursor();
+    ui->tableView->resizeColumnsToContents();
+    return found;
 }
 
 void UnlinkedFilesDialog::on_tableView_doubleClicked(const QModelIndex &index)
@@ -163,7 +240,7 @@ void UnlinkedFilesDialog::on_searchFolderButton_clicked()
                                                         Util::getFileDialogOptions());
     if (!dirName.isEmpty()) {
         Settings.setOpenPath(dirName);
-        lookInDir(dirName);
+        searchByName({dirName}, 6);
     }
 }
 

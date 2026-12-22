@@ -477,3 +477,8 @@ void QmlApplication::triggerAction(const QString &actionName)
     if (a)
         a->trigger();
 }
+
+bool QmlApplication::gasAnimations()
+{
+    return QSettings().value("gas/animations", true).toBool();
+}

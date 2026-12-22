@@ -25,6 +25,7 @@
 #include "vulkanpreview.h"
 
 #include <framework/mlt_log.h>
+#include <QIcon>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
 #include <QFile>
@@ -208,12 +209,13 @@ public:
         addLibraryPath(dir.absolutePath());
         setOrganizationName("GasNgedit");
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
-        setOrganizationDomain("shotcut.org");
+        setOrganizationDomain("gasngedit.local");
         setDesktopFileName("org.gasngedit.GasNgedit");
 #else
-        setOrganizationDomain("meltytech.com");
+        setOrganizationDomain("gasngedit.local");
 #endif
         setApplicationName("GAS NGEDIT");
+        setWindowIcon(QIcon(QStringLiteral(":/icons/shotcut-logo-64.png")));
         setApplicationVersion(SHOTCUT_VERSION);
 
         // Process command line options.
