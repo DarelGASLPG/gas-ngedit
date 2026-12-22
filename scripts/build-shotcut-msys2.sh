@@ -575,7 +575,8 @@ function set_globals {
     CONFIG[0]="${CONFIG[0]} --enable-libvmaf --disable-w32threads"
   fi
   CONFIG[0]="${CONFIG[0]} $FFMPEG_ADDITIONAL_OPTIONS"
-  CFLAGS_[0]="-I$FINAL_INSTALL_DIR/include  -Wno-incompatible-pointer-types $CFLAGS"
+  # Compatibility fallback: older MSYS2 Vulkan-Headers omit this Vulkan 1.0 extension-name macro.
+  CFLAGS_[0]="-I$FINAL_INSTALL_DIR/include -Wno-incompatible-pointer-types -DVK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME=\\\"VK_KHR_portability_subset\\\" $CFLAGS"
 
   #####
   # mlt
