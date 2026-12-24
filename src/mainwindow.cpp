@@ -2657,6 +2657,25 @@ bool MainWindow::open(QString url, const Mlt::Properties *properties, bool play,
             }
             setVideoModeMenu();
             m_notesDock->setText(MLT.producer()->get(kShotcutProjectNote));
+            // GAS NGEDIT: pustaka media ikut di dalam berkas proyek.
+            QStringList library;
+            if (const char *stored = MLT.producer()->get(kGasLibraryProperty)) {
+                library = QString::fromUtf8(stored).split('\n', Qt::SkipEmptyParts);
+            } else {
+                // Proyek lama (update 15 ke bawah): daftar disimpan di pengaturan per jalur berkas.
+                for (const QString &path : {url, QDir::fromNativeSeparators(url), QDir::toNativeSeparators(url)}) {
+                    const auto key = QStringLiteral("gas/lib2/")
+                                     + QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Md5).toHex());
+                    if (QSettings().contains(key)) {
+                        library = QSettings().value(key).toStringList();
+                        break;
+                    }
+                }
+            }
+            if (gasLibraryLoad)
+                gasLibraryLoad(library);
+            MLT.setGasLibrary(library.join('\n'));
+            m_gasLibraryDirty = false;
         }
 
         open(MLT.producer());
@@ -3656,8 +3675,7 @@ void MainWindow::setCurrentFile(const QString &filename)
     }
     const QString previousFile = m_currentFile;
     m_currentFile = newFile;
-    if (previousFile != newFile && gasLibraryProjectChanged)
-        gasLibraryProjectChanged(previousFile, newFile);
+    Q_UNUSED(previousFile)
     updateWindowTitle();
     if (auto label = findChild<QLabel *>("gasProjectName")) {
         const QString name = QFileInfo(m_currentFile).completeBaseName();
@@ -3892,6 +3910,7 @@ void MainWindow::newProject(const QString &filename, bool isProjectFolder)
             m_autosaveFile.reset(new AutoSaveFile(filename));
         setCurrentFile(filename);
         setWindowModified(false);
+        m_gasLibraryDirty = false;
         resetSourceUpdated();
         if (MLT.producer())
             showStatusMessage(tr("Saved %1").arg(m_currentFile));
@@ -4275,12 +4294,16 @@ bool MainWindow::on_actionSave_triggered()
         m_autosaveFile.reset(new AutoSaveFile(m_currentFile));
         setCurrentFile(m_currentFile);
         setWindowModified(false);
+        if (success)
+            m_gasLibraryDirty = false;
         if (success) {
             showStatusMessage(tr("Saved %1").arg(m_currentFile));
         } else {
             showSaveError();
         }
         m_undoStack->setClean();
+        if (!success)
+            setWindowModified(true); // gagal menyimpan: tetap dianggap berubah, jangan sampai hilang
         return true;
     }
 }
@@ -4441,16 +4464,39 @@ void MainWindow::turnOffHardwareDecoder()
 // Proyek bernama disimpan ke berkasnya; proyek baru yang berisi klip disimpan ke
 // folder proyek dengan nama berisi tanggal dan jam. Jika penyimpanan gagal,
 // berkas autosave tetap ada dan bisa dipulihkan dari layar awal.
+void MainWindow::gasLibraryChanged(const QStringList &files)
+{
+    // Daftar pustaka adalah bagian dari proyek: simpan ke properti proyek dan tandai proyek berubah.
+    MLT.setGasLibrary(files.join('\n'));
+    m_gasLibraryDirty = true;
+    setWindowModified(true);
+}
+
 bool MainWindow::continueModified()
 {
-    if (!isWindowModified())
+    // GAS NGEDIT: tidak ada dialog simpan. Proyek yang berubah selalu disimpan otomatis,
+    // dan keluar dibatalkan bila penyimpanan gagal supaya tidak ada editan yang hilang diam-diam.
+    if (!isWindowModified() && !m_gasLibraryDirty)
         return true;
+    auto saveToProjectsFolder = [this]() {
+        QDir dir(Settings.projectsFolder());
+        if (Settings.projectsFolder().isEmpty() || !dir.mkpath(QStringLiteral(".")))
+            dir.setPath(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+        dir.mkpath(QStringLiteral("."));
+        const QString path = dir.filePath(QStringLiteral("GAS NGEDIT %1.mlt")
+                                              .arg(QDateTime::currentDateTime().toString(
+                                                  QStringLiteral("yyyy-MM-dd HH-mm-ss"))));
+        newProject(path);
+        return m_currentFile == path && !isWindowModified();
+    };
     if (!m_currentFile.isEmpty()) {
-        if (QFileInfo(m_currentFile).dir().exists() && !Util::warnIfNotWritable(m_currentFile, this, tr("Save XML")))
-            return on_actionSave_triggered();
-        return true;
+        const QFileInfo info(m_currentFile);
+        if (info.dir().exists() && !Util::warnIfNotWritable(m_currentFile, this, tr("Save XML")))
+            return on_actionSave_triggered() && !isWindowModified();
+        // Folder proyek hilang atau tidak bisa ditulis: simpan salinan di folder proyek agar editan aman.
+        return saveToProjectsFolder();
     }
-    bool hasClips = false;
+    bool hasClips = !MLT.gasLibrary().isEmpty();
     if (multitrack()) {
         const int tracks = m_timelineDock->model()->trackList().size();
         for (int i = 0; i < tracks && !hasClips; ++i)
@@ -4459,11 +4505,11 @@ bool MainWindow::continueModified()
         hasClips = true;
     }
     if (hasClips) {
-        QDir dir(Settings.projectsFolder());
-        dir.mkpath(QStringLiteral("."));
-        newProject(dir.filePath(QStringLiteral("GAS NGEDIT %1.mlt")
-                                    .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")))));
-        return true;
+        // Hanya pustaka yang terisi: simpan sebagai timeline kosong agar proyek terbuka normal di editor
+        // (bukan sebagai daftar putar kosong dengan pratinjau putih).
+        if (!MLT.producer() && m_timelineDock->model()->rowCount() == 0)
+            m_timelineDock->addVideoTrack();
+        return saveToProjectsFolder();
     }
     QMutexLocker locker(&m_autosaveMutex);
     m_autosaveFile.reset();
@@ -6137,6 +6183,10 @@ void MainWindow::on_actionClose_triggered()
         m_autosaveFile.reset();
         locker.unlock();
         setCurrentFile("");
+        if (gasLibraryLoad)
+            gasLibraryLoad({});
+        MLT.setGasLibrary(QString());
+        m_gasLibraryDirty = false;
         MLT.resetURL();
         MLT.setProjectFolder(QString());
         ui->actionSave->setEnabled(false);

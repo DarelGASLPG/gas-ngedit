@@ -559,6 +559,13 @@ bool Controller::saveXML(const QString &filename,
         } else {
             s.clear(kShotcutProjectNote);
         }
+        {
+            const QString library = gasLibrary();
+            if (!library.isEmpty())
+                s.set(kGasLibraryProperty, library.toUtf8().constData());
+            else
+                s.clear(kGasLibraryProperty);
+        }
         int ignore = s.get_int("ignore_points");
         if (ignore)
             s.set("ignore_points", 0);

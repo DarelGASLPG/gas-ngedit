@@ -172,6 +172,17 @@ public:
     static Mlt::Filter *getFilter(const QString &name, Mlt::Service *service);
     static Mlt::Link *getLink(const QString &name, Mlt::Service *service);
     QString projectFolder() const { return m_projectFolder; }
+    // GAS NGEDIT: daftar pustaka media milik proyek, ikut tersimpan di berkas proyek.
+    void setGasLibrary(const QString &text)
+    {
+        QMutexLocker locker(&m_gasLibraryMutex);
+        m_gasLibrary = text;
+    }
+    QString gasLibrary()
+    {
+        QMutexLocker locker(&m_gasLibraryMutex);
+        return m_gasLibrary;
+    }
     void setProjectFolder(const QString &folderName);
     QChar decimalPoint();
     static void resetLocale();
@@ -222,6 +233,8 @@ private:
     unsigned m_skipJackEvents{0};
     QString m_projectFolder;
     QMutex m_saveXmlMutex;
+    QMutex m_gasLibraryMutex;
+    QString m_gasLibrary;
     bool m_blockRefresh;
 
     static void on_jack_started(mlt_properties owner, void *object, mlt_event_data data);

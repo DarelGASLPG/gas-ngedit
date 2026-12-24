@@ -796,7 +796,13 @@ void Inspector::commitTransform(const QString &text, int mergeId)
     if (!m_clip.isValid())
         return;
     const Props before = readFilter(m_clip, kTransformTag, kTransformNames);
-    const Props after = transformProps(m_transform);
+    // Nilai bawaan (skala 100%, tanpa putar/geser, opasitas penuh, tanpa keyframe): tidak ada filter sama sekali,
+    // jadi klip yang tidak diubah tidak membayar biaya transformasi apa pun.
+    bool identity = !m_transform.isAnimated();
+    const double defaults[PropCount] = {100, 0, 0, 0, 100};
+    for (int i = 0; identity && i < PropCount; ++i)
+        identity = std::abs(m_transform.base[i] - defaults[i]) < 0.005;
+    const Props after = identity ? Props() : transformProps(m_transform);
     if (before == after)
         return;
     push(new FilterCommand(m_clip, kTransformTag, "affine", before, after, text, mergeId));
@@ -1060,9 +1066,11 @@ void Inspector::commitVolume(const QString &text, int mergeId)
           << qMakePair(QString("gas:vol"),
                        QString("%1;%2;%3;%4").arg(db, 0, 'f', 2).arg(fi, 0, 'f', 2).arg(fo, 0, 'f', 2).arg(mute ? 1 : 0));
     const Props before = readFilter(m_clip, kVolumeTag, kVolumeNames);
+    // Nilai bawaan (0 dB, tanpa fade, tidak bisu) tidak perlu filter sama sekali.
+    if (!mute && fin <= 0 && fout <= 0 && std::abs(db) < 0.005)
+        after.clear();
     if (before == after)
         return;
-    // Nilai bawaan (0 dB, tanpa fade, tidak bisu) tidak perlu filter sama sekali.
     push(new FilterCommand(m_clip, kVolumeTag, "volume", before, after, text, mergeId));
 }
 

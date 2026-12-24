@@ -321,6 +321,27 @@ Rectangle {
         }
     }
 
+    // GAS NGEDIT: petunjuk saat klip ditarik ke atas track teratas (lepas = buat track baru).
+    Rectangle {
+        id: newTrackHint
+        readonly property bool armed: mouseArea.pressed && trackIndex === 0 && mouseArea.mouseY < -Math.max(20, clipRoot.height * 0.3)
+        visible: armed
+        z: 50
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 8, hintLabel.implicitWidth + 20)
+        height: 24
+        radius: 12
+        color: "#9966cc"
+        Text {
+            id: hintLabel
+            anchors.centerIn: parent
+            text: qsTr("+ New track")
+            color: "white"
+            font.pixelSize: 12
+            elide: Text.ElideRight
+        }
+    }
+
     MouseArea {
         id: mouseArea
 
@@ -386,7 +407,7 @@ Rectangle {
                     }
                 }
                 // GAS NGEDIT: tarik jauh ke atas dari track teratas = buat track baru dan pindahkan klip ke sana.
-                if (trackIndex === 0 && originalTrackIndex === 0 && mouse.y < -Math.max(24, height * 0.6)) {
+                if (trackIndex === 0 && originalTrackIndex === 0 && mouse.y < -Math.max(20, height * 0.3)) {
                     var newPos = Math.round(parent.x / multitrack.scaleFactor);
                     parent.x = startX;
                     if (timeline.gasMoveClipToNewTrack(0, index, newPos)) {

@@ -71,7 +71,9 @@ class MainWindow : public QMainWindow
 
 public:
     std::function<void(const QString &)> gasAddToLibrary;
-    std::function<void(const QString &, const QString &)> gasLibraryProjectChanged;
+    std::function<void(const QStringList &)> gasLibraryLoad; // ganti isi pustaka (proyek dibuka/ditutup)
+    void gasLibraryChanged(const QStringList &files);       // pustaka diubah pengguna
+    bool m_gasLibraryDirty = false;
     // GAS NGEDIT: daftar perintah pustaka (efek, filter, transisi, caption...) untuk Ctrl+K dan Favorit.
     struct GasCommand
     {

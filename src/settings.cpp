@@ -1184,7 +1184,7 @@ void ShotcutSettings::setTimelineSyncZoomKeyframes(bool b)
 
 bool ShotcutSettings::timelineRipple() const
 {
-    return settings.value("timeline/ripple", true).toBool();
+    return settings.value("timeline/ripple", false).toBool();
 }
 
 void ShotcutSettings::setTimelineRipple(bool b)

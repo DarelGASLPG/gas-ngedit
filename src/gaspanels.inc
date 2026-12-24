@@ -898,24 +898,15 @@ void MainWindow::setupGasPanels()
         skim->producer.reset();
     };
 
-    // Pustaka media milik PROYEK: daftar disimpan per berkas proyek dan diganti saat proyek berganti.
-    auto libraryKey = [](const QString &projectFile) {
-        if (projectFile.isEmpty())
-            return QString();
-        return QStringLiteral("gas/lib2/")
-               + QString::fromLatin1(QCryptographicHash::hash(projectFile.toUtf8(), QCryptographicHash::Md5).toHex());
-    };
-    auto saveLibrary = [this, media, libraryKey]() {
-        const QString key = libraryKey(m_currentFile);
-        if (key.isEmpty())
-            return; // proyek belum bernama: daftar hanya hidup selama sesi
+    // Pustaka media milik PROYEK: daftarnya disimpan di dalam berkas proyek (lihat MainWindow::gasLibraryChanged).
+    auto saveLibrary = [this, media]() {
         QStringList files;
         for (int r = 0; r < media->count(); ++r) {
             const QString file = media->item(r)->data(Qt::UserRole).toString();
             if (!file.isEmpty())
                 files << file;
         }
-        QSettings().setValue(key, files);
+        gasLibraryChanged(files);
     };
     auto updateHint = [media, hint]() {
         hint->setVisible(media->count() == 0);
@@ -986,23 +977,11 @@ void MainWindow::setupGasPanels()
                 });
                 menu.exec(media->viewport()->mapToGlobal(pos));
             });
-    for (const auto &file : QSettings().value(libraryKey(m_currentFile)).toStringList())
-        addMedia(file);
-    gasLibraryProjectChanged = [this, media, thumbQueue, libraryKey, addMedia, saveLibrary, updateHint](
-                                   const QString &oldFile, const QString &newFile) {
-        // Untitled yang baru disimpan (Save As / simpan otomatis): daftar dibawa ke berkas baru.
-        const bool justSaved = oldFile.isEmpty() && !newFile.isEmpty() && media->count() > 0
-                               && QFileInfo(newFile).lastModified().secsTo(QDateTime::currentDateTime()) < 15
-                               && !QSettings().contains(libraryKey(newFile));
-        if (justSaved) {
-            saveLibrary();
-            return;
-        }
+    gasLibraryLoad = [media, thumbQueue, addMedia, updateHint](const QStringList &files) {
         media->clear();
         thumbQueue->clear();
-        if (!newFile.isEmpty())
-            for (const auto &file : QSettings().value(libraryKey(newFile)).toStringList())
-                addMedia(file);
+        for (const auto &file : files)
+            addMedia(file);
         updateHint();
     };
     {

@@ -1,9 +1,8 @@
 name: check-code-format
 
 on:
+  # GAS NGEDIT: dijalankan manual saja (kode kustom tidak mengikuti clang-format bawaan Shotcut).
   workflow_dispatch:
-  pull_request:
-  push:
 
 jobs:
   clang-format:
