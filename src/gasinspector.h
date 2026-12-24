@@ -103,6 +103,9 @@ private:
     void buildAudioTab(QWidget *page);
     void buildAnimationTab(QWidget *page);
     void buildSpeedTab(QWidget *page);
+    void buildColorTab(QWidget *page);
+    void commitColor();
+    void refreshColor();
     void commitTransform(const QString &text, int mergeId = -1);
     Transform readTransform(const ClipRef &clip, int length) const;
     void refreshValues();
@@ -138,6 +141,11 @@ private:
     QLabel *m_coachText;
     QPushButton *m_coachNext;
     int m_coachStep = 0;
+
+    // Warna (color grading): kecerahan, kontras, saturasi, suhu, tint
+    QSlider *m_color[5] = {};
+    QLabel *m_colorValue[5] = {};
+    QTimer *m_colorTimer = nullptr;
 
     QSlider *m_volume;
     QDoubleSpinBox *m_volumeSpin, *m_fadeIn, *m_fadeOut;

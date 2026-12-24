@@ -882,7 +882,7 @@ void ShotcutSettings::setPlayerRealtime(bool b)
 
 bool ShotcutSettings::playerScrubAudio() const
 {
-    return settings.value("player/scrubAudio", true).toBool();
+    return settings.value("player/scrubAudio", false).toBool();
 }
 
 void ShotcutSettings::setPlayerScrubAudio(bool b)

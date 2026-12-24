@@ -63,14 +63,24 @@ private:
 QString projectThumbnailPath(const QString &project);
 void saveProjectThumbnail(const QImage &frame, const QString &project);
 
-class StartScreen : public QDialog
+// Layar awal: halaman penuh di dalam jendela utama (bukan jendela terpisah).
+class StartScreen : public QWidget
 {
     Q_OBJECT
 public:
     explicit StartScreen(QWidget *parent = nullptr);
     static bool shouldShow();
+    void accept();
+    // Menempel tepat di atas area klien jendela utama.
+    void syncGeometry();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
 
 signals:
+    void closed();
     void newProject();
     void newProjectWithProfile(const QString &profile);
     void openFile();

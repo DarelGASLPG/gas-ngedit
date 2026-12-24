@@ -17,6 +17,9 @@
 
 #include "gassettings.h"
 
+#include <QKeyEvent>
+#include <QPainter>
+
 #include "autosavefile.h"
 #include "gasanim.h"
 #include "gasstyle.h"
@@ -108,6 +111,7 @@ SettingsDialog::SettingsDialog(const QList<QAction *> &previewActions,
     , m_languageActions(languageActions)
     , m_shortcutsAction(shortcutsAction)
 {
+    QTimer::singleShot(0, this, [this]() { GasStyle::themeWidgetTree(this); });
     setWindowTitle(T("Settings"));
     resize(860, 640);
     setMinimumSize(660, 480);
@@ -122,21 +126,6 @@ SettingsDialog::SettingsDialog(const QList<QAction *> &previewActions,
     auto outer = new QVBoxLayout(this);
     outer->setContentsMargins(16, 16, 16, 14);
     outer->setSpacing(12);
-    auto header = new QHBoxLayout;
-    auto windowTitle = new QLabel(T("Settings"), this);
-    windowTitle->setStyleSheet("font-size:15px;font-weight:600;color:#b9b9c2;");
-    header->addWidget(windowTitle);
-    header->addStretch(1);
-    auto close = new QToolButton(this);
-    close->setText(QStringLiteral("✕"));
-    close->setToolTip(T("Close"));
-    close->setCursor(Qt::PointingHandCursor);
-    close->setFixedSize(32, 32);
-    close->setStyleSheet(GasStyle::tint("QToolButton{border:0;border-radius:8px;font-size:16px;color:#b9b9c2;}"
-                         "QToolButton:hover{background:#7e4fb3;color:#ffffff;}"));
-    connect(close, &QToolButton::clicked, this, &QDialog::accept);
-    header->addWidget(close);
-    outer->addLayout(header);
     auto root = new QHBoxLayout;
     root->setSpacing(18);
     outer->addLayout(root, 1);
@@ -469,6 +458,27 @@ QWidget *SettingsDialog::appearancePage()
 {
     auto w = new QWidget(this);
     auto f = new QFormLayout(w);
+    auto theme = new QComboBox(w);
+    {
+        const QString currentTheme = QSettings().value("gas/theme", "dark").toString();
+        for (const auto &t : GasStyle::themes()) {
+            QPixmap swatch(16, 16);
+            swatch.fill(QColor(t.window));
+            theme->addItem(QIcon(swatch), T(t.name), QString::fromLatin1(t.key));
+            if (currentTheme == QLatin1String(t.key))
+                theme->setCurrentIndex(theme->count() - 1);
+        }
+    }
+    theme->setToolTip(T("The overall look: dark, black, graphite, midnight blue or light."));
+    connect(theme, &QComboBox::activated, w, [theme](int i) {
+        QSettings().setValue("gas/theme", theme->itemData(i).toString());
+        GasStyle::apply();
+        QMessageBox::information(theme,
+                                 T("Theme"),
+                                 T("The theme is applied now. A few panels finish updating after you "
+                                   "restart GAS NGEDIT."));
+    });
+    f->addRow(T("Theme"), theme);
     auto accent = new QComboBox(w);
     const QString current = QSettings().value("gas/accent", "amethyst").toString();
     for (const auto &a : GasStyle::accents()) {
@@ -519,8 +529,10 @@ QWidget *SettingsDialog::appearancePage()
     scaleRow->setToolTip(T("Make text and controls smaller or larger."));
     f->addRow(T("Interface size"), scaleRow);
     auto reset = new QPushButton(T("Reset appearance"), w);
-    connect(reset, &QPushButton::clicked, w, [accent, slider]() {
+    connect(reset, &QPushButton::clicked, w, [accent, slider, theme]() {
         QSettings().setValue("gas/accent", "amethyst");
+        QSettings().setValue("gas/theme", "dark");
+        theme->setCurrentIndex(0);
         QSettings().setValue("gas/fontScale", 100);
         accent->setCurrentIndex(0);
         slider->setValue(100);
@@ -1016,15 +1028,69 @@ bool StartScreen::shouldShow()
     return QSettings().value("gas/showStart", true).toBool();
 }
 
-StartScreen::StartScreen(QWidget *parent)
-    : QDialog(parent)
+void StartScreen::accept()
 {
-    setWindowTitle(qApp->applicationName());
-    resize(780, 480);
-    auto root = new QHBoxLayout(this);
-    root->setSpacing(24);
+    if (parentWidget())
+        parentWidget()->removeEventFilter(this);
+    hide();
+    deleteLater();
+}
 
-    auto left = new QVBoxLayout;
+void StartScreen::syncGeometry()
+{
+    if (auto p = parentWidget())
+        setGeometry(QRect(p->mapToGlobal(QPoint(0, 0)), p->size()));
+}
+
+bool StartScreen::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == parentWidget()
+        && (event->type() == QEvent::Resize || event->type() == QEvent::Move
+            || event->type() == QEvent::WindowStateChange))
+        syncGeometry();
+    return QWidget::eventFilter(watched, event);
+}
+
+void StartScreen::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.fillRect(rect(), QColor("#131316"));
+}
+
+void StartScreen::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape)
+        accept();
+    else
+        QWidget::keyPressEvent(event);
+}
+
+StartScreen::StartScreen(QWidget *parent)
+    : QWidget(parent, Qt::Dialog | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint)
+{
+    QTimer::singleShot(0, this, [this]() { GasStyle::themeWidgetTree(this); });
+    setObjectName(QStringLiteral("gasStartScreen"));
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setFocusPolicy(Qt::StrongFocus);
+    if (parent) {
+        parent->installEventFilter(this);
+        syncGeometry();
+    }
+    auto outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    // Sisi kiri: panel identitas dan aksi (lebar tetap), sisi kanan: daftar proyek.
+    auto leftPanel = new QFrame(this);
+    leftPanel->setObjectName(QStringLiteral("gasStartLeft"));
+    leftPanel->setFixedWidth(360);
+    leftPanel->setStyleSheet(QStringLiteral("#gasStartLeft { background:#1a1a1f; border-right:1px solid #26262c; }"));
+    outer->addWidget(leftPanel);
+    auto rightPanel = new QWidget(this);
+    outer->addWidget(rightPanel, 1);
+    auto rightLayout = new QVBoxLayout(rightPanel);
+    rightLayout->setContentsMargins(36, 32, 36, 24);
+
+    auto left = new QVBoxLayout(leftPanel);
+    left->setContentsMargins(32, 36, 32, 24);
     auto logo = new QLabel(this);
     logo->setPixmap(QPixmap(":/icons/shotcut-logo-320x320.png")
                         .scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -1080,9 +1146,8 @@ StartScreen::StartScreen(QWidget *parent)
     left->addWidget(settings);
     left->addStretch(1);
     left->addWidget(show);
-    root->addLayout(left, 0);
 
-    auto right = new QVBoxLayout;
+    auto right = rightLayout;
     // Cadangan otomatis dari sesi yang berakhir tiba-tiba (crash atau mati listrik).
     {
         const QDir autosaveDir(AutoSaveFile::path());
@@ -1121,27 +1186,41 @@ StartScreen::StartScreen(QWidget *parent)
             right->addWidget(banner);
         }
     }
-    right->addWidget(new QLabel(T("Recent projects"), this));
+    auto heading = new QLabel(T("Recent projects"), this);
+    heading->setStyleSheet(QStringLiteral("font-size:20px;font-weight:700;"));
+    right->addWidget(heading);
     auto list = new QListWidget(this);
     list->setContextMenuPolicy(Qt::CustomContextMenu);
-    list->setSpacing(2);
-    list->setIconSize(QSize(80, 45));
+    list->setViewMode(QListView::IconMode);
+    list->setResizeMode(QListView::Adjust);
+    list->setMovement(QListView::Static);
+    list->setWrapping(true);
+    list->setWordWrap(true);
+    list->setUniformItemSizes(true);
+    list->setFrameShape(QFrame::NoFrame);
+    list->setSpacing(10);
+    list->setIconSize(QSize(208, 117));
+    list->setGridSize(QSize(232, 176));
+    list->setTextElideMode(Qt::ElideMiddle);
+    list->setStyleSheet(QStringLiteral("QListWidget { background:transparent; border:0; }"
+                                       "QListWidget::item { border-radius:10px; padding:6px; }"
+                                       "QListWidget::item:hover { background:#222228; }"
+                                       "QListWidget::item:selected { background:#2d2540; }"));
     for (const auto &path : Settings.recent()) {
         QFileInfo info(path);
         if (!info.exists())
             continue;
-        auto item = new QListWidgetItem(QStringLiteral("%1\n%2  •  %3")
+        auto item = new QListWidgetItem(QStringLiteral("%1\n%2")
                                             .arg(info.completeBaseName(),
                                                  QLocale().toString(info.lastModified(),
-                                                                    QLocale::ShortFormat),
-                                                 QDir::toNativeSeparators(info.absolutePath())),
+                                                                    QLocale::ShortFormat)),
                                         list);
         item->setData(Qt::UserRole, path);
         item->setToolTip(QDir::toNativeSeparators(path));
-        item->setSizeHint(QSize(0, 58));
+        item->setSizeHint(QSize(224, 168));
         QPixmap thumb(projectThumbnailPath(path));
         if (thumb.isNull()) {
-            thumb = QPixmap(80, 45);
+            thumb = QPixmap(208, 117);
             thumb.fill(QColor("#2a2a30"));
         }
         item->setIcon(QIcon(thumb));
@@ -1153,7 +1232,9 @@ StartScreen::StartScreen(QWidget *parent)
         right->addWidget(empty);
     }
     right->addWidget(list, 1);
-    root->addLayout(right, 1);
+    list->setVisible(list->count() > 0);
+    if (!list->count())
+        right->addStretch(1);
 
     connect(create, &QPushButton::clicked, this, [this] {
         accept();

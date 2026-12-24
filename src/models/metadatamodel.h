@@ -72,6 +72,8 @@ public:
     Q_INVOKABLE QmlMetadata *get(int row) const;
     QmlMetadata *getFromSource(int index) const;
     void setHidden(const QString &objectName, bool hidden);
+    // Filter dasar (ukuran, volume, ...) diedit lewat tab Detail, bukan tab Filter.
+    static bool isGasInternal(const QmlMetadata *meta);
     Q_INVOKABLE void saveFilterSet(const QString &name);
     Q_INVOKABLE void deleteFilterSet(const QString &name);
     MetadataFilter filter() const { return m_filter; }

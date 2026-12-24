@@ -16,6 +16,7 @@
  */
 
 #include "attachedfiltersmodel.h"
+#include "metadatamodel.h"
 
 #include "Logger.h"
 #include "commands/filtercommands.h"
@@ -338,6 +339,8 @@ QVariant AttachedFiltersModel::data(const QModelIndex &index, int role) const
         }
         return result;
     }
+    case GasHiddenRole:
+        return MetadataModel::isGasInternal(m_metaList[index.row()]);
     case PluginTypeRole: {
         const QmlMetadata *meta = m_metaList[index.row()];
         QVariant result = meta ? meta->type() : QmlMetadata::Filter;
@@ -428,6 +431,7 @@ QHash<int, QByteArray> AttachedFiltersModel::roleNames() const
     roles[Qt::CheckStateRole] = "checkState";
     roles[TypeDisplayRole] = "typeDisplay";
     roles[PluginTypeRole] = "pluginType";
+    roles[GasHiddenRole] = "gasHidden";
     return roles;
 }
 

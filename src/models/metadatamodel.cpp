@@ -307,7 +307,8 @@ unsigned InternalMetadataModel::computeFilterMask(const QmlMetadata *meta)
                                           "ambisonic_decoder",
                                           "ambisonic_encoder",
                                           "nosync"};
-    if (meta->isHidden() || dirName.startsWith("bigsh0t_") || kGasHidden.contains(dirName))
+    if (meta->isHidden() || dirName.startsWith("bigsh0t_") || kGasHidden.contains(dirName)
+        || MetadataModel::isGasInternal(meta))
         mask |= MetadataModel::HiddenMaskBit;
     if (meta->isClipOnly())
         mask |= MetadataModel::clipOnlyMaskBit;
@@ -326,6 +327,14 @@ unsigned InternalMetadataModel::computeFilterMask(const QmlMetadata *meta)
     if (meta->seekReverse())
         mask |= MetadataModel::reverseMaskBit;
     return mask;
+}
+
+bool MetadataModel::isGasInternal(const QmlMetadata *meta)
+{
+    static const QSet<QString> kInternal{"size_position", "rotate", "opacity", "audio_gain", "audio_mute",
+                                         "audio_fadein", "audio_fadeout", "audio_pan", "audio_balance",
+                                         "speed", "elastic_scale"};
+    return meta && kInternal.contains(meta->path().dirName());
 }
 
 void MetadataModel::saveFilterSet(const QString &name)

@@ -21,6 +21,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QListWidget>
 #include <QPainter>
 #include <QPainterPath>
@@ -525,15 +526,18 @@ Inspector::Inspector(QWidget *parent)
 
     auto video = new QWidget;
     auto audio = new QWidget;
+    auto color = new QWidget;
     auto animation = new QWidget;
     auto speed = new QWidget;
     m_tabs->addTab(video, T("Video"));
+    m_tabs->addTab(color, T("Color"));
     m_tabs->addTab(audio, T("Audio"));
     m_tabs->addTab(speed, T("Speed"));
     m_tabs->addTab(animation, T("Animation"));
     buildVideoTab(video);
     buildAudioTab(audio);
     buildAnimationTab(animation);
+    buildColorTab(color);
     buildSpeedTab(speed);
     connect(m_tabs, &QTabWidget::currentChanged, m_tabs, [this](int) { Gas::fadeIn(m_tabs->currentWidget()); });
 
@@ -583,6 +587,7 @@ void Inspector::reload()
     m_emptyHint->setVisible(!enabled);
     refreshValues();
     refreshAudio();
+    refreshColor();
     updateCoach();
 }
 
@@ -648,7 +653,11 @@ void Inspector::buildVideoTab(QWidget *page)
     m_helpButton = makeButton("?", T("How do keyframes work?"), page);
     for (auto b : {m_prevKey, m_addKey, removeKey, m_nextKey, m_curveButton, m_helpButton})
         nav->addWidget(b);
-    root->addLayout(nav);
+    // Toolbar keyframe global dihapus: setiap properti punya panah dan berlian sendiri (seperti CapCut).
+    for (auto w : {static_cast<QWidget *>(title), static_cast<QWidget *>(m_focusLabel), static_cast<QWidget *>(m_prevKey),
+                   static_cast<QWidget *>(m_addKey), static_cast<QWidget *>(removeKey), static_cast<QWidget *>(m_nextKey),
+                   static_cast<QWidget *>(m_curveButton), static_cast<QWidget *>(m_helpButton)})
+        w->hide();
     connect(m_prevKey, &QToolButton::clicked, this, [this]() { jumpKey(false); });
     connect(m_nextKey, &QToolButton::clicked, this, [this]() { jumpKey(true); });
     connect(m_addKey, &QToolButton::clicked, this, [this]() {
@@ -691,7 +700,24 @@ void Inspector::buildVideoTab(QWidget *page)
         grid->addWidget(m_propLabel[p], p, 0);
         grid->addWidget(m_slider[p], p, 1);
         grid->addWidget(m_spin[p], p, 2);
-        grid->addWidget(m_diamond[p], p, 3);
+        auto prevKey = makeButton(QString::fromUtf8("\xe2\x80\xb9"), T("Previous keyframe"), page);
+        auto nextKey = makeButton(QString::fromUtf8("\xe2\x80\xba"), T("Next keyframe"), page);
+        m_diamond[p]->setToolTip(T("Keyframe: click to add or remove a keyframe for this property at the playhead"));
+        m_diamond[p]->setContextMenuPolicy(Qt::CustomContextMenu);
+        grid->addWidget(prevKey, p, 3);
+        grid->addWidget(m_diamond[p], p, 4);
+        grid->addWidget(nextKey, p, 5);
+        connect(prevKey, &QToolButton::clicked, this, [this, p]() { m_focusProp = p; jumpKey(false); });
+        connect(nextKey, &QToolButton::clicked, this, [this, p]() { m_focusProp = p; jumpKey(true); });
+        connect(m_diamond[p], &QWidget::customContextMenuRequested, this, [this, p](const QPoint &pos) {
+            QMenu menu;
+            auto curve = menu.addAction(T("Keyframe curve..."));
+            curve->setEnabled(m_clip.isValid() && m_transform.keys[p].contains(frameInClip()));
+            if (menu.exec(m_diamond[p]->mapToGlobal(pos)) == curve) {
+                m_focusProp = p;
+                showCurveDialog();
+            }
+        });
 
         connect(m_slider[p], &QSlider::valueChanged, this, [this, p](int v) {
             if (m_busy || !m_clip.isValid())
@@ -753,9 +779,12 @@ void Inspector::refreshValues()
         m_slider[p]->setValue(int(std::lround(v)));
         const bool animated = !m_transform.keys[p].isEmpty();
         const bool onKey = m_transform.keys[p].contains(frame);
+        // Menyala (terisi, latar aksen) bila ada keyframe tepat di posisi garis putar.
         m_diamond[p]->setText(QString::fromUtf8(onKey ? "\xe2\x97\x86" : "\xe2\x97\x87"));
-        m_diamond[p]->setStyleSheet(QString("color:%1;")
-                                        .arg(animated ? GasStyle::kAccent.name() : GasStyle::kMuted.name()));
+        m_diamond[p]->setStyleSheet(
+            onKey ? QString("QToolButton { color:#ffffff; background:%1; border-radius:6px; }")
+                        .arg(GasStyle::kAccent.name())
+                  : QString("color:%1;").arg(animated ? GasStyle::kAccent.name() : GasStyle::kMuted.name()));
         m_propLabel[p]->setStyleSheet(p == m_focusProp ? "font-weight:600;" : "");
     }
     m_focusLabel->setText(T("Active: %1").arg(propName(m_focusProp)));
@@ -886,7 +915,7 @@ void Inspector::showGuide()
 void Inspector::updateCoach()
 {
     const bool done = QSettings().value("gas/keyframeGuideDone").toBool();
-    const bool show = !done && m_clip.isValid() && m_tabs->currentIndex() == 0;
+    const bool show = false && !done && m_clip.isValid() && m_tabs->currentIndex() == 0;
     m_coach->setVisible(show);
     if (!show)
         return;
@@ -914,9 +943,9 @@ void Inspector::buildAudioTab(QWidget *page)
     auto grid = new QGridLayout;
     grid->setHorizontalSpacing(8);
     m_volume = new QSlider(Qt::Horizontal, page);
-    m_volume->setRange(-60, 12);
+    m_volume->setRange(-60, 20);
     m_volumeSpin = new QDoubleSpinBox(page);
-    m_volumeSpin->setRange(-60, 12);
+    m_volumeSpin->setRange(-60, 20);
     m_volumeSpin->setDecimals(1);
     m_volumeSpin->setSuffix(" dB");
     m_volumeSpin->setFixedWidth(90);
@@ -1113,6 +1142,126 @@ void Inspector::buildSpeedTab(QWidget *page)
     hint->setStyleSheet("color:#8e8e98;");
     root->addWidget(hint);
     root->addStretch(1);
+}
+
+// ---- Warna (color grading)
+// Lima slider -100..100 per klip. Tiga filter dipakai: brightness, lift_gamma_gain (kontras,
+// suhu, tint) dan frei0r.saturat0r. Nilai nol berarti filter dilepas agar klip tetap ringan.
+static const char *kColorBrightTag = "gasColorBright";
+static const char *kColorLggTag = "gasColorLgg";
+static const char *kColorSatTag = "gasColorSat";
+
+void Inspector::buildColorTab(QWidget *page)
+{
+    auto root = new QVBoxLayout(page);
+    root->setContentsMargins(12, 10, 12, 10);
+    root->setSpacing(10);
+    static const char *labels[5] = {"Brightness", "Contrast", "Saturation", "Temperature", "Tint"};
+    m_colorTimer = new QTimer(this);
+    m_colorTimer->setSingleShot(true);
+    m_colorTimer->setInterval(180);
+    connect(m_colorTimer, &QTimer::timeout, this, &Inspector::commitColor);
+    for (int i = 0; i < 5; ++i) {
+        auto row = new QHBoxLayout;
+        auto name = new QLabel(T(labels[i]), page);
+        name->setMinimumWidth(92);
+        m_color[i] = new QSlider(Qt::Horizontal, page);
+        m_color[i]->setRange(-100, 100);
+        m_color[i]->setValue(0);
+        m_colorValue[i] = new QLabel(QStringLiteral("0"), page);
+        m_colorValue[i]->setMinimumWidth(36);
+        m_colorValue[i]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(name);
+        row->addWidget(m_color[i], 1);
+        row->addWidget(m_colorValue[i]);
+        root->addLayout(row);
+        connect(m_color[i], &QSlider::valueChanged, this, [this, i](int v) {
+            m_colorValue[i]->setText(QString::number(v));
+            if (!m_busy)
+                m_colorTimer->start(); // satu langkah undo per jeda, bukan per piksel geser
+        });
+    }
+    auto reset = new QPushButton(T("Reset"), page);
+    connect(reset, &QPushButton::clicked, this, [this]() {
+        m_busy = true;
+        for (auto slider : m_color)
+            slider->setValue(0);
+        m_busy = false;
+        for (int i = 0; i < 5; ++i)
+            m_colorValue[i]->setText(QStringLiteral("0"));
+        commitColor();
+    });
+    root->addWidget(reset);
+    root->addStretch(1);
+}
+
+void Inspector::refreshColor()
+{
+    m_busy = true;
+    int v[5] = {0, 0, 0, 0, 0};
+    if (m_clip.isValid()) {
+        const Props b = readFilter(m_clip, kColorBrightTag, {"level"});
+        if (!b.isEmpty())
+            v[0] = qRound((b.first().second.toDouble() - 1.0) * 100.0);
+        const Props l = readFilter(m_clip, kColorLggTag, {"gas:color"});
+        if (!l.isEmpty()) {
+            const QStringList parts = l.first().second.split(';');
+            if (parts.size() == 3) {
+                v[1] = parts[0].toInt();
+                v[3] = parts[1].toInt();
+                v[4] = parts[2].toInt();
+            }
+        }
+        const Props sa = readFilter(m_clip, kColorSatTag, {"0"});
+        if (!sa.isEmpty())
+            v[2] = qRound((sa.first().second.toDouble() / 0.125 - 1.0) * 100.0);
+    }
+    for (int i = 0; i < 5; ++i) {
+        m_color[i]->setValue(qBound(-100, v[i], 100));
+        m_colorValue[i]->setText(QString::number(m_color[i]->value()));
+    }
+    m_busy = false;
+}
+
+void Inspector::commitColor()
+{
+    if (!m_clip.isValid())
+        return;
+    const double bright = m_color[0]->value(), contrast = m_color[1]->value() / 100.0;
+    const double sat = m_color[2]->value(), temp = m_color[3]->value() / 100.0, tint = m_color[4]->value() / 100.0;
+    auto num = [](double x) { return QString::number(x, 'f', 4); };
+
+    Props bAfter, lAfter, sAfter;
+    if (bright != 0)
+        bAfter << qMakePair(QString("level"), num(1.0 + bright / 100.0));
+    if (contrast != 0 || temp != 0 || tint != 0) {
+        const double g = 1.0 + 0.5 * contrast, lift = -0.25 * contrast;
+        lAfter << qMakePair(QString("gain_r"), num(g * (1.0 + 0.25 * temp)))
+               << qMakePair(QString("gain_g"), num(g * (1.0 - 0.2 * tint)))
+               << qMakePair(QString("gain_b"), num(g * (1.0 - 0.25 * temp)))
+               << qMakePair(QString("lift_r"), num(lift)) << qMakePair(QString("lift_g"), num(lift))
+               << qMakePair(QString("lift_b"), num(lift))
+               << qMakePair(QString("gas:color"),
+                            QString("%1;%2;%3").arg(m_color[1]->value()).arg(m_color[3]->value()).arg(m_color[4]->value()));
+    }
+    if (sat != 0)
+        sAfter << qMakePair(QString("0"), num(0.125 * (1.0 + sat / 100.0)));
+
+    const Props bBefore = readFilter(m_clip, kColorBrightTag, {"level"});
+    const Props lBefore = readFilter(m_clip, kColorLggTag,
+                                     {"gain_r", "gain_g", "gain_b", "lift_r", "lift_g", "lift_b", "gas:color"});
+    const Props sBefore = readFilter(m_clip, kColorSatTag, {"0"});
+    if (bBefore == bAfter && lBefore == lAfter && sBefore == sAfter)
+        return;
+    auto stack = MAIN.undoStack();
+    stack->beginMacro(T("Adjust color"));
+    if (bBefore != bAfter)
+        push(new FilterCommand(m_clip, kColorBrightTag, "brightness", bBefore, bAfter, T("Adjust color")));
+    if (lBefore != lAfter)
+        push(new FilterCommand(m_clip, kColorLggTag, "lift_gamma_gain", lBefore, lAfter, T("Adjust color")));
+    if (sBefore != sAfter)
+        push(new FilterCommand(m_clip, kColorSatTag, "frei0r.saturat0r", sBefore, sAfter, T("Adjust color")));
+    stack->endMacro();
 }
 
 void Inspector::buildAnimationTab(QWidget *page)

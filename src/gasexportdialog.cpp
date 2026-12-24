@@ -98,6 +98,7 @@ void showToast(const QString &text, bool isError)
 ExportDialog::ExportDialog(QWidget *parent)
     : QDialog(parent)
 {
+    QTimer::singleShot(0, this, [this]() { GasStyle::themeWidgetTree(this); });
     setWindowTitle(T("Export"));
     setModal(true);
     setMinimumWidth(520);

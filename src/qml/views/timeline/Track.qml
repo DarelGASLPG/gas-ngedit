@@ -140,6 +140,8 @@ Rectangle {
             isAdjustment: typeof model.isAdjustment !== 'undefined' ? model.isAdjustment : false
             isFiltered: typeof model.filtered !== 'undefined' ? model.filtered : false
             gasColor: typeof model.gasColor !== 'undefined' ? model.gasColor : ''
+            gasGain: typeof model.gasGain !== 'undefined' ? model.gasGain : 1.0
+            gasKeys: typeof model.gasKeys !== 'undefined' ? model.gasKeys : false
             keyframes: typeof model.keyframes !== 'undefined' ? model.keyframes : []
             height: trackRoot.height
             trackIndex: trackRoot.DelegateModel.itemsIndex

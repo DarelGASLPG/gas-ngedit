@@ -23,6 +23,7 @@
 #include <QIcon>
 #include <QSize>
 #include <QWidget>
+#include <QLabel>
 
 class DockToolBar;
 class ScrubBar;
@@ -161,6 +162,7 @@ private:
     float m_zoomToggleFactor;
     QTabBar *m_tabs;
     bool m_pauseAfterOpen;
+    QLabel *m_modeLabel = nullptr;
     int m_monitorScreen;
     QWidget *m_videoWidget;
     QHBoxLayout *m_videoLayout;

@@ -61,7 +61,8 @@ Rectangle {
             property int _dragTarget: ListView.view ? ListView.view.dragTarget : -1
             property int _currentIndex: attachedFilters._currentFilterIndex
 
-            height: filterDelegateText.implicitHeight
+            height: model.gasHidden ? 0 : filterDelegateText.implicitHeight
+            visible: !model.gasHidden
             width: parent ? parent.width : undefined
             color: "transparent"
             border.width: 2

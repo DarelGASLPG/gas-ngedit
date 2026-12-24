@@ -421,6 +421,39 @@ QVariant MultitrackModel::data(const QModelIndex &index, int role) const
                     return isTransition(playlist, index.row());
                 case IsAdjustmentRole:
                     return isAdjustmentClip(playlist, index.row());
+                case GasGainRole: {
+                    double gain = 1.0;
+                    if (info->producer && info->producer->is_valid()) {
+                        for (int i = 0; i < info->producer->filter_count(); ++i) {
+                            std::unique_ptr<Mlt::Filter> f(info->producer->filter(i));
+                            if (f && f->is_valid() && !qstrcmp(f->get("shotcut:filter"), "gasVolume")) {
+                                const QStringList v = QString::fromUtf8(f->get("gas:vol")).split(';');
+                                if (v.size() == 4)
+                                    gain = (v[3] == "1") ? 0.0 : qPow(10.0, v[0].toDouble() / 20.0);
+                                break;
+                            }
+                        }
+                    }
+                    return gain;
+                }
+                case GasKeysRole: {
+                    if (info->producer && info->producer->is_valid()) {
+                        for (int i = 0; i < info->producer->filter_count(); ++i) {
+                            std::unique_ptr<Mlt::Filter> f(info->producer->filter(i));
+                            if (!f || !f->is_valid() || qstrcmp(f->get("shotcut:filter"), "affineSizePosition"))
+                                continue;
+                            for (int j = 0; j < f->count(); ++j) {
+                                const char *name = f->get_name(j);
+                                if (name && !qstrncmp(name, "transition.", 11)) {
+                                    const char *value = f->get(name);
+                                    if (value && strchr(value, '='))
+                                        return true;
+                                }
+                            }
+                        }
+                    }
+                    return false;
+                }
                 case GasColorRole:
                     return info->producer && info->producer->is_valid()
                                ? QString::fromUtf8(info->producer->get("gasngedit:color"))
@@ -618,6 +651,8 @@ QHash<int, QByteArray> MultitrackModel::roleNames() const
     roles[IsFilteredRole] = "filtered";
     roles[KeyframesRole] = "keyframes";
     roles[GasColorRole] = "gasColor";
+    roles[GasGainRole] = "gasGain";
+    roles[GasKeysRole] = "gasKeys";
     roles[IsTopVideoRole] = "isTopVideo";
     roles[IsBottomVideoRole] = "isBottomVideo";
     roles[IsTopAudioRole] = "isTopAudio";
@@ -4621,7 +4656,7 @@ void MultitrackModel::refreshKeyframes()
     for (int i = 0; i < m_trackList.size(); i++) {
         const int n = rowCount(index(i, 0));
         if (n > 0)
-            emit dataChanged(makeIndex(i, 0), makeIndex(i, n - 1), {KeyframesRole, IsFilteredRole});
+            emit dataChanged(makeIndex(i, 0), makeIndex(i, n - 1), {KeyframesRole, IsFilteredRole, GasGainRole, GasKeysRole});
     }
 }
 

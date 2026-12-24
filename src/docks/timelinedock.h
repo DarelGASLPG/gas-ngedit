@@ -69,6 +69,7 @@ public:
     int clipIndexAtPlayhead(int trackIndex = -1);
     QString gasAddDissolve(double seconds);
     Q_INVOKABLE bool gasDropClipToLibrary(int trackIndex, int clipIndex, int globalX, int globalY);
+    Q_INVOKABLE bool gasMoveClipToNewTrack(int trackIndex, int clipIndex, int position);
     int clipIndexAtPosition(int trackIndex, int position);
     void chooseClipAtPosition(int position, int &trackIndex, int &clipIndex);
     void setCurrentTrack(int currentTrack);

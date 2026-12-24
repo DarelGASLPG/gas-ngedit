@@ -39,6 +39,8 @@ Rectangle {
     property bool isAdjustment: false
     property bool isFiltered: false
     property string gasColor: ''
+    property real gasGain: 1.0
+    property bool gasKeys: false
     property var keyframes: []
     property int fadeIn: 0
     property int fadeOut: 0
@@ -383,6 +385,15 @@ Rectangle {
                         return;
                     }
                 }
+                // GAS NGEDIT: tarik jauh ke atas dari track teratas = buat track baru dan pindahkan klip ke sana.
+                if (trackIndex === 0 && originalTrackIndex === 0 && mouse.y < -Math.max(24, height * 0.6)) {
+                    var newPos = Math.round(parent.x / multitrack.scaleFactor);
+                    parent.x = startX;
+                    if (timeline.gasMoveClipToNewTrack(0, index, newPos)) {
+                        parent.dropped(clipRoot);
+                        return;
+                    }
+                }
                 var delta = parent.x - startX;
                 // At low zoom, magnet snap may move by <1px while changing the
                 // frame. Commit when the frame changes, not only when abs(delta)>=1.
@@ -519,6 +530,18 @@ Rectangle {
         anchors.rightMargin: rightOffset
         anchors.bottomMargin: parent.border.width
         opacity: isTrackMute ? 0.2 : (isAudio ? 0.8 : 0.5)
+        // Tinggi gelombang mengikuti volume klip (0 dB = tinggi normal), dipotong di tepi klip.
+        clip: true
+
+        Item {
+            id: waveformScaler
+
+            width: parent.width
+            height: parent.height
+            transform: Scale {
+                origin.y: waveform.height
+                yScale: Math.max(0.02, Math.min(clipRoot.gasGain, 10))
+            }
 
         Repeater {
             id: waveformRepeater
@@ -541,6 +564,7 @@ Rectangle {
 
                 Component.onCompleted: connectToModel()
             }
+        }
         }
     }
 
@@ -732,6 +756,28 @@ Rectangle {
             implicitHeight: 16
             color: 'lightgray'
             opacity: 1
+        }
+    }
+
+    // Penanda keyframe: tampil bila transform klip (skala, posisi, rotasi, opasitas) beranimasi.
+    Rectangle {
+        id: keyBadge
+
+        visible: !elided && !isBlank && gasKeys
+        width: visible ? label.height : 0
+        height: label.height
+        radius: 3
+        color: '#8b5cf6'
+        anchors.left: filtersIcon.right
+        anchors.top: parent.top
+        anchors.topMargin: parent.border.width
+        z: 4
+
+        Text {
+            anchors.centerIn: parent
+            text: '\u25C6'
+            color: 'white'
+            font.pixelSize: Math.max(8, parent.height - 6)
         }
     }
 

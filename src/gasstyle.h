@@ -13,15 +13,59 @@
 namespace GasStyle {
 
 // Warna dasar (urut dari yang paling gelap ke paling terang).
-inline const QColor kGap{"#000000"};       // celah hitam antar panel, seperti editor video modern
-inline const QColor kWindow{"#1c1c1f"};    // latar jendela dan panel
-inline const QColor kBase{"#242427"};      // daftar, kolom isian, area track
-inline const QColor kAlternate{"#29292d"}; // baris selang-seling
-inline const QColor kHeader{"#2a292e"};    // judul panel dan toolbar
-inline const QColor kRaised{"#323237"};    // tombol dan kolom isian
-inline const QColor kBorder{"#3b3b42"};    // garis tipis
-inline const QColor kText{"#ececf1"};
-inline const QColor kMuted{"#8e8e98"};
+inline QColor kGap{"#000000"};       // celah hitam antar panel, seperti editor video modern
+inline QColor kWindow{"#1c1c1f"};    // latar jendela dan panel
+inline QColor kBase{"#242427"};      // daftar, kolom isian, area track
+inline QColor kAlternate{"#29292d"}; // baris selang-seling
+inline QColor kHeader{"#2a292e"};    // judul panel dan toolbar
+inline QColor kRaised{"#323237"};    // tombol dan kolom isian
+inline QColor kBorder{"#3b3b42"};    // garis tipis
+inline QColor kText{"#ececf1"};
+inline QColor kMuted{"#8e8e98"};
+inline QColor kDisabled{"#62626b"};
+
+// Template tema (Pengaturan > Tampilan). Yang bawaan: gelap abu-abu arang.
+struct ThemeSet
+{
+    const char *key;
+    const char *name;
+    bool light;
+    const char *gap, *window, *base, *alternate, *header, *raised, *border, *text, *muted, *disabled;
+};
+inline const QList<ThemeSet> &themes()
+{
+    static const QList<ThemeSet> list{
+        {"dark", "Dark", false, "#000000", "#1c1c1f", "#242427", "#29292d", "#2a292e", "#323237", "#3b3b42", "#ececf1", "#8e8e98", "#62626b"},
+        {"black", "Black (OLED)", false, "#000000", "#0b0b0d", "#111113", "#141417", "#151518", "#1d1d21", "#2a2a30", "#f2f2f7", "#8a8a94", "#55555d"},
+        {"graphite", "Graphite", false, "#141418", "#2b2b30", "#333338", "#38383e", "#38383d", "#43434a", "#52525a", "#f0f0f5", "#a0a0ab", "#74747d"},
+        {"midnight", "Midnight blue", false, "#070914", "#15192a", "#1b2036", "#1f2540", "#1e2338", "#272e4a", "#353d5e", "#e8ecf8", "#8791b5", "#5a6385"},
+        {"light", "Light", true, "#cfd0d6", "#f3f3f6", "#ffffff", "#f7f7fa", "#ebebef", "#e4e4ea", "#cfcfd8", "#1f1f26", "#6b6b78", "#a5a5b0"}};
+    return list;
+}
+inline const ThemeSet &currentTheme()
+{
+    const QString key = QSettings().value("gas/theme", "dark").toString();
+    for (const auto &t : themes()) {
+        if (key == QLatin1String(t.key))
+            return t;
+    }
+    return themes().first();
+}
+inline void loadTheme()
+{
+    const auto &t = currentTheme();
+    kGap = QColor(t.gap);
+    kWindow = QColor(t.window);
+    kBase = QColor(t.base);
+    kAlternate = QColor(t.alternate);
+    kHeader = QColor(t.header);
+    kRaised = QColor(t.raised);
+    kBorder = QColor(t.border);
+    kText = QColor(t.text);
+    kMuted = QColor(t.muted);
+    kDisabled = QColor(t.disabled);
+}
+
 // Warna aksen bisa dipilih pengguna (Pengaturan > Tampilan). Bawaannya amethyst.
 struct AccentSet
 {
@@ -51,7 +95,11 @@ inline const AccentSet &currentAccent()
 }
 inline QColor accentLight() { return QColor(currentAccent().light); }
 inline QColor accentDeep() { return QColor(currentAccent().deep); }
-inline QColor accentSoft() { return QColor(currentAccent().soft); }
+inline QColor accentSoft()
+{
+    // Tema terang memakai latar seleksi yang cerah, bukan ungu tua.
+    return currentTheme().light ? QColor(currentAccent().light).lighter(185) : QColor(currentAccent().soft);
+}
 // Dipakai kode lama dan pustaka warna. Nilai bawaan; yang berlaku adalah accentLight().
 inline const QColor kAccent{"#9966cc"};
 inline const QColor kAccentDeep{"#7e4fb3"};
@@ -144,24 +192,87 @@ QStatusBar { background: #1c1c1f; }
 )");
 }
 
-inline QString styleSheet()
+// Ganti warna bawaan (tema gelap + aksen amethyst) pada potongan stylesheet dengan tema dan
+// aksen pilihan pengguna. Semua warna permukaan dan teks ikut berubah, bukan hanya aksen.
+inline QString tint(QString css)
 {
-    QString css = baseStyleSheet();
-    css.replace("#9966cc", accentLight().name());
-    css.replace("#7e4fb3", accentDeep().name());
-    css.replace("#3a2f4d", accentSoft().name());
+    const auto &t = currentTheme();
+    const bool dark = !t.light;
+    const QColor hover = dark ? kRaised.lighter(112) : kRaised.darker(106);
+    const QColor stronger = dark ? kBorder.lighter(118) : kBorder.darker(112);
+    const QList<QPair<QString, QString>> map{
+        {"#000000", kGap.name()},
+        {"#1c1c1f", kWindow.name()},
+        {"#242427", kBase.name()},
+        {"#29292d", kAlternate.name()},
+        {"#2a292e", kHeader.name()},
+        {"#26262a", kHeader.name()},
+        {"#26262c", kHeader.name()},
+        {"#28282c", kHeader.name()},
+        {"#323237", kRaised.name()},
+        {"#2a2a30", kRaised.name()},
+        {"#2a2a31", kRaised.name()},
+        {"#2f2f35", kRaised.name()},
+        {"#3c3c42", hover.name()},
+        {"#3f3f46", hover.name()},
+        {"#3b3b42", kBorder.name()},
+        {"#4a4a52", stronger.name()},
+        {"#ececf1", kText.name()},
+        {"#f0f0f5", kText.name()},
+        {"#d8d8de", kText.name()},
+        {"#8e8e98", kMuted.name()},
+        {"#9a9aa6", kMuted.name()},
+        {"#a8a8b4", kMuted.name()},
+        {"#b9b9c2", kMuted.name()},
+        {"#62626b", kDisabled.name()},
+        {"#9966cc", accentLight().name()},
+        {"#8b5cf6", accentLight().name()},
+        {"#7e4fb3", accentDeep().name()},
+        {"#3a2f4d", accentSoft().name()},
+        {"#2d2140", accentSoft().name()},
+        {"#2f2640", accentSoft().name()},
+        {"#b98aef", accentLight().lighter(120).name()},
+    };
+    // Dua tahap lewat penanda sementara supaya hasil satu penggantian tidak diganti lagi.
+    for (int i = 0; i < map.size(); ++i)
+        css.replace(map[i].first, QStringLiteral("@@%1@@").arg(i), Qt::CaseInsensitive);
+    for (int i = 0; i < map.size(); ++i)
+        css.replace(QStringLiteral("@@%1@@").arg(i), map[i].second);
     return css;
 }
 
-// Ganti warna aksen bawaan pada potongan stylesheet dengan aksen pilihan pengguna.
-inline QString tint(QString css)
+inline QString styleSheet()
 {
-    css.replace("#9966cc", accentLight().name());
-    css.replace("#7e4fb3", accentDeep().name());
-    css.replace("#3a2f4d", accentSoft().name());
-    css.replace("#2d2140", accentSoft().name());
-    css.replace("#b98aef", accentLight().lighter(120).name());
-    return css;
+    return tint(baseStyleSheet());
+}
+
+// Terapkan tema pada stylesheet milik widget yang dibuat dengan warna bawaan. Aman dipanggil
+// berulang: stylesheet asli disimpan pada properti widget.
+inline void themeWidgetTree(QWidget *root)
+{
+    if (!root)
+        return;
+    auto handle = [](QWidget *w) {
+        const QString css = w->styleSheet();
+        if (css.isEmpty())
+            return;
+        QString original = w->property("gasCss0").toString();
+        if (original.isEmpty()) {
+            original = css;
+            w->setProperty("gasCss0", original);
+        }
+        const QString themed = tint(original);
+        if (themed != css)
+            w->setStyleSheet(themed);
+    };
+    handle(root);
+    for (auto child : root->findChildren<QWidget *>())
+        handle(child);
+}
+inline void themeAllWidgets()
+{
+    for (auto w : QApplication::topLevelWidgets())
+        themeWidgetTree(w);
 }
 
 inline QPalette palette()
@@ -182,7 +293,7 @@ inline QPalette palette()
     p.setColor(QPalette::Dark, kGap);
     p.setColor(QPalette::Shadow, kGap);
     for (auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText})
-        p.setColor(QPalette::Disabled, role, QColor("#62626b"));
+        p.setColor(QPalette::Disabled, role, kDisabled);
     return p;
 }
 
@@ -193,6 +304,7 @@ inline int fontScale()
 }
 inline void apply()
 {
+    loadTheme();
     static double baseSize = 0;
     if (baseSize <= 0)
         baseSize = QApplication::font().pointSizeF() > 0 ? QApplication::font().pointSizeF() : 9.0;
@@ -201,6 +313,7 @@ inline void apply()
     QApplication::setFont(f);
     QApplication::setPalette(palette());
     qApp->setStyleSheet(styleSheet());
+    themeAllWidgets();
 }
 
 } // namespace GasStyle

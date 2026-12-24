@@ -71,6 +71,7 @@ class MainWindow : public QMainWindow
 
 public:
     std::function<void(const QString &)> gasAddToLibrary;
+    std::function<void(const QString &, const QString &)> gasLibraryProjectChanged;
     // GAS NGEDIT: daftar perintah pustaka (efek, filter, transisi, caption...) untuk Ctrl+K dan Favorit.
     struct GasCommand
     {
@@ -208,10 +209,14 @@ private:
     void applyGasLayout();
     void setupGasTopBar();
     void showStartScreen();
+    bool m_spaceDown = false;
+    bool m_spaceWheel = false;
+    bool gasHandleSpace(QObject *target, QEvent *event);
     void showGasSettings();
     void autoCutSilence();
     void setupGasPanels();
     std::unique_ptr<Mlt::Producer> gasClip();
+    void gasInsertText(const QList<QPair<QByteArray, QString>> &values, const QString &caption);
     void gasFilter(const char *tag,
                    const char *service,
                    const QList<QPair<QByteArray, QString>> &values);

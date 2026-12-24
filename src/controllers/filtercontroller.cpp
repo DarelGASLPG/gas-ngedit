@@ -542,6 +542,9 @@ void FilterController::setProducer(Mlt::Producer *producer)
 
 void FilterController::setCurrentFilter(int attachedIndex)
 {
+    // Filter internal (transform, volume, ...) disembunyikan dari tab Filter: jangan dipilih.
+    if (attachedIndex >= 0 && MetadataModel::isGasInternal(m_attachedModel.getMetadata(attachedIndex)))
+        attachedIndex = QmlFilter::NoCurrentFilter;
     if (attachedIndex == m_currentFilterIndex) {
         return;
     }

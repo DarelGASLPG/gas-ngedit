@@ -391,9 +391,13 @@ void TranscribeAudioDialog::showEvent(QShowEvent *event)
     }
 
     // No model is found. Offer to download one
+    const int stdIndex = m_model.getStandardIndex();
     QMessageBox qDialog(QMessageBox::Question,
-                        tr("Download Model"),
-                        tr("No models found. Download a standard model?"),
+                        QCoreApplication::translate("Gas", "Auto caption"),
+                        QCoreApplication::translate("Gas",
+                                                    "Auto caption needs a speech model. It is downloaded only once "
+                                                    "(%1) and works offline afterwards.\n\nDownload it now?")
+                            .arg(m_model.getFormattedDataSize(stdIndex)),
                         QMessageBox::No | QMessageBox::Yes,
                         this);
     qDialog.setDefaultButton(QMessageBox::Yes);
@@ -401,9 +405,8 @@ void TranscribeAudioDialog::showEvent(QShowEvent *event)
     qDialog.setWindowModality(QmlApplication::dialogModality());
     int result = qDialog.exec();
     if (result == QMessageBox::Yes) {
-        int index = m_model.getStandardIndex();
-        downloadModel(index);
-        setCurrentModel(index);
+        downloadModel(stdIndex);
+        setCurrentModel(stdIndex);
         updateWhisperStatus();
     }
 }

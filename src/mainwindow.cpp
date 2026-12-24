@@ -119,7 +119,12 @@
 #include <QJsonDocument>
 #include <QMutexLocker>
 #include <QProcess>
+#include <QAbstractSpinBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QQuickItem>
+#include <QTextEdit>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -3260,17 +3265,16 @@ void MainWindow::setupGasTopBar()
             hasFile = true;
         }
     }
-    if (!hasFile)
-        QTimer::singleShot(500, this, &MainWindow::showStartScreen);
+    if (!hasFile && Gas::StartScreen::shouldShow())
+        QTimer::singleShot(0, this, &MainWindow::showStartScreen);
 }
 
 // Layar awal: proyek baru, buka berkas, atau lanjutkan yang terakhir.
 void MainWindow::showStartScreen()
 {
-    if (MLT.producer() || QApplication::activeModalWidget() || !Gas::StartScreen::shouldShow())
+    if (findChild<Gas::StartScreen *>())
         return;
     auto dialog = new Gas::StartScreen(this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &Gas::StartScreen::openFile, this, [this]() { ui->actionOpen->trigger(); });
     connect(dialog, &Gas::StartScreen::newProjectWithProfile, this, [this](const QString &profile) {
         Settings.setPlayerProfile(profile);
@@ -3280,7 +3284,11 @@ void MainWindow::showStartScreen()
         open(path);
     });
     connect(dialog, &Gas::StartScreen::openSettings, this, &MainWindow::showGasSettings);
-    dialog->open();
+    dialog->syncGeometry();
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+    dialog->setFocus();
 }
 
 void MainWindow::showGasSettings()
@@ -3646,7 +3654,10 @@ void MainWindow::setCurrentFile(const QString &filename)
         if (!m_lastBackupDateTime.isValid())
             m_lastBackupDateTime = QFileInfo(newFile).lastModified();
     }
+    const QString previousFile = m_currentFile;
     m_currentFile = newFile;
+    if (previousFile != newFile && gasLibraryProjectChanged)
+        gasLibraryProjectChanged(previousFile, newFile);
     updateWindowTitle();
     if (auto label = findChild<QLabel *>("gasProjectName")) {
         const QString name = QFileInfo(m_currentFile).completeBaseName();
@@ -3944,8 +3955,69 @@ void MainWindow::removeCustomProfiles(const QStringList &profiles,
 
 // Drag-n-drop events
 
+// Space = putar/jeda, tetapi Space + scroll (menggeser timeline) tidak boleh memutar.
+// Karena itu putar/jeda dijalankan saat Space DILEPAS, dan dibatalkan jika roda mouse
+// berputar selama Space ditahan. Kolom teks tetap menerima spasi seperti biasa.
+static bool gasFocusIsTextInput()
+{
+    QWidget *w = qApp->focusWidget();
+    if (!w)
+        return false;
+    if (qobject_cast<QLineEdit *>(w) || qobject_cast<QTextEdit *>(w)
+        || qobject_cast<QPlainTextEdit *>(w) || qobject_cast<QAbstractSpinBox *>(w))
+        return true;
+    if (auto combo = qobject_cast<QComboBox *>(w))
+        return combo->isEditable();
+    if (auto quick = qobject_cast<QQuickWidget *>(w)) {
+        auto item = quick->quickWindow() ? quick->quickWindow()->activeFocusItem() : nullptr;
+        return item && (item->flags() & QQuickItem::ItemAcceptsInputMethod);
+    }
+    return false;
+}
+
+bool MainWindow::gasHandleSpace(QObject *target, QEvent *event)
+{
+    const auto type = event->type();
+    if (type == QEvent::Wheel) {
+        if (m_spaceDown)
+            m_spaceWheel = true;
+        return false;
+    }
+    if (type == QEvent::WindowDeactivate) {
+        m_spaceDown = false;
+        return false;
+    }
+    if (type != QEvent::ShortcutOverride && type != QEvent::KeyPress && type != QEvent::KeyRelease)
+        return false;
+    if (target != qApp->focusWidget())
+        return false;
+    auto key = static_cast<QKeyEvent *>(event);
+    if (key->key() != Qt::Key_Space || key->modifiers() != Qt::NoModifier)
+        return false;
+    auto action = Actions["playerPlayPauseAction"];
+    if (!action || action->shortcut() != QKeySequence(Qt::Key_Space) || gasFocusIsTextInput())
+        return false;
+    if (type == QEvent::ShortcutOverride) {
+        event->accept(); // cegah shortcut langsung; kita tangani sendiri
+        return false;
+    }
+    if (key->isAutoRepeat())
+        return true;
+    if (type == QEvent::KeyPress) {
+        m_spaceDown = true;
+        m_spaceWheel = false;
+    } else if (m_spaceDown) {
+        m_spaceDown = false;
+        if (!m_spaceWheel && action->isEnabled())
+            action->trigger();
+    }
+    return true;
+}
+
 bool MainWindow::eventFilter(QObject *target, QEvent *event)
 {
+    if (gasHandleSpace(target, event))
+        return true;
     if (event->type() == QEvent::DragEnter && target == MLT.videoWidget()) {
         dragEnterEvent(static_cast<QDragEnterEvent *>(event));
         return true;
@@ -4038,6 +4110,8 @@ void MainWindow::dropEvent(QDropEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (auto start = findChild<Gas::StartScreen *>())
+        start->accept();
     m_timelineDock->stopRecording();
     if (continueJobsRunning() && continueModified()) {
         LOG_DEBUG() << "begin";
@@ -4363,30 +4437,36 @@ void MainWindow::turnOffHardwareDecoder()
     MLT.configureHardwareDecoder(false);
 }
 
+// GAS NGEDIT: proyek disimpan otomatis, tanpa dialog "Simpan perubahan?".
+// Proyek bernama disimpan ke berkasnya; proyek baru yang berisi klip disimpan ke
+// folder proyek dengan nama berisi tanggal dan jam. Jika penyimpanan gagal,
+// berkas autosave tetap ada dan bisa dipulihkan dari layar awal.
 bool MainWindow::continueModified()
 {
-    if (isWindowModified()) {
-        QMessageBox dialog(QMessageBox::Warning,
-                           qApp->applicationName(),
-                           tr("The project has been modified.\n"
-                              "Do you want to save your changes?"),
-                           QMessageBox::No | QMessageBox::Cancel | QMessageBox::Yes,
-                           this);
-        dialog.setWindowModality(QmlApplication::dialogModality());
-        dialog.setDefaultButton(QMessageBox::Yes);
-        dialog.setEscapeButton(QMessageBox::Cancel);
-        int r = dialog.exec();
-        if (r == QMessageBox::Yes || r == QMessageBox::No) {
-            if (r == QMessageBox::Yes) {
-                return on_actionSave_triggered();
-            } else {
-                QMutexLocker locker(&m_autosaveMutex);
-                m_autosaveFile.reset();
-            }
-        } else if (r == QMessageBox::Cancel) {
-            return false;
-        }
+    if (!isWindowModified())
+        return true;
+    if (!m_currentFile.isEmpty()) {
+        if (QFileInfo(m_currentFile).dir().exists() && !Util::warnIfNotWritable(m_currentFile, this, tr("Save XML")))
+            return on_actionSave_triggered();
+        return true;
     }
+    bool hasClips = false;
+    if (multitrack()) {
+        const int tracks = m_timelineDock->model()->trackList().size();
+        for (int i = 0; i < tracks && !hasClips; ++i)
+            hasClips = m_timelineDock->clipCount(i) > 0;
+    } else if (MLT.producer() && MLT.isClip()) {
+        hasClips = true;
+    }
+    if (hasClips) {
+        QDir dir(Settings.projectsFolder());
+        dir.mkpath(QStringLiteral("."));
+        newProject(dir.filePath(QStringLiteral("GAS NGEDIT %1.mlt")
+                                    .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")))));
+        return true;
+    }
+    QMutexLocker locker(&m_autosaveMutex);
+    m_autosaveFile.reset();
     return true;
 }
 
@@ -4795,15 +4875,17 @@ void MainWindow::changeTheme(const QString &theme)
     LOG_DEBUG() << "Available styles:" << QStyleFactory::keys();
     Q_UNUSED(theme) // hanya ada satu tema
 
-    // Tema GAS NGEDIT: selalu dipakai untuk tema "dark" (bawaan).
+    // Tema GAS NGEDIT: template dipilih di Pengaturan > Tampilan (bawaan: gelap).
     {
+        const bool light = GasStyle::currentTheme().light;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-        QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+        QGuiApplication::styleHints()->setColorScheme(light ? Qt::ColorScheme::Light : Qt::ColorScheme::Dark);
 #endif
         QApplication::setStyle(kStyleFusion);
         GasStyle::apply();
-        QIcon::setThemeName(kThemeDark);
-        ::qputenv("QT_QUICK_CONTROLS_CONF", ":/resources/qtquickcontrols2-dark.conf");
+        QIcon::setThemeName(light ? kThemeLight : kThemeDark);
+        ::qputenv("QT_QUICK_CONTROLS_CONF",
+                  light ? ":/resources/qtquickcontrols2-light.conf" : ":/resources/qtquickcontrols2-dark.conf");
     }
 }
 

@@ -50,6 +50,35 @@ void MainWindow::gasFilter(const char *tag,
 
 
 #include "gastr.h"
+
+// Teks dimasukkan sebagai KLIP baru di track video atas (seperti CapCut), bukan filter
+// pada klip yang dipilih. Isinya klip transparan dengan filter teks dinamis.
+void MainWindow::gasInsertText(const QList<QPair<QByteArray, QString>> &values, const QString &caption)
+{
+    auto &profile = MLT.profile();
+    Mlt::Producer producer(profile, "color:");
+    Mlt::Filter filter(profile, "dynamictext");
+    if (!producer.is_valid() || !filter.is_valid()) {
+        showStatusMessage(tr("This effect is not available"));
+        return;
+    }
+    producer.set("resource", "#00000000");
+    producer.set("mlt_image_format", "rgba");
+    MLT.setDurationFromDefault(&producer);
+    producer.set(kShotcutCaptionProperty, caption.toUtf8().constData());
+    producer.set(kShotcutDetailProperty, caption.toUtf8().constData());
+    filter.set("shotcut:filter", "dynamicText");
+    for (const auto &v : values)
+        filter.set(v.first.constData(), v.second.toUtf8().constData());
+    producer.attach(filter);
+    if (m_timelineDock->model()->trackList().isEmpty())
+        m_timelineDock->addVideoTrack();
+    const int track = m_timelineDock->addTrackIfNeeded(VideoTrackType);
+    m_timelineDock->overwrite(track, -1, MLT.XML(&producer), false);
+    showStatusMessage(T("Text added"));
+}
+
+#include "gastr.h"
 #include <QCryptographicHash>
 #include <QSet>
 #include <QLineEdit>
@@ -62,6 +91,10 @@ void MainWindow::gasFilter(const char *tag,
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
 
 // Kartu dengan pratinjau animasi: bergerak saat kursor di atasnya (transisi, gaya caption).
 class GasPreviewCard : public QWidget
@@ -496,15 +529,99 @@ void MainWindow::showGasVersions()
 }
 
 // Media list whose items can be dragged onto the timeline as plain file URLs.
+static bool gasIsAudioFile(const QString &file)
+{
+    static const QSet<QString> kAudio = {"mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "opus", "wma", "aiff", "aif", "mka", "amr"};
+    return kAudio.contains(QFileInfo(file).suffix().toLower());
+}
+
+// Gambar khusus untuk media audio: gradien amethyst, not musik, dan batang gelombang.
+static QPixmap gasAudioThumb(int w, int h)
+{
+    QPixmap pix(w, h);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing);
+    QLinearGradient bg(0, 0, w, h);
+    bg.setColorAt(0, QColor("#4b3480"));
+    bg.setColorAt(1, QColor("#1b1630"));
+    p.fillRect(pix.rect(), bg);
+    static const double bars[] = {0.25, 0.5, 0.8, 0.45, 0.95, 0.6, 0.35, 0.7, 0.4, 0.85, 0.5, 0.3, 0.6, 0.2};
+    const int n = int(sizeof(bars) / sizeof(bars[0]));
+    const double bw = double(w) / (n * 2 + 1);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 38));
+    for (int i = 0; i < n; ++i) {
+        const double bh = h * 0.62 * bars[i];
+        p.drawRoundedRect(QRectF(bw * (1 + i * 2), (h - bh) / 2, bw, bh), bw / 2, bw / 2);
+    }
+    QFont f;
+    f.setPixelSize(int(h * 0.5));
+    f.setBold(true);
+    p.setFont(f);
+    p.setPen(QColor("#e9dcff"));
+    p.drawText(pix.rect(), Qt::AlignCenter, QStringLiteral("\u266B"));
+    return pix;
+}
+
 class GasMediaList : public QListWidget
 {
 public:
-    using QListWidget::QListWidget;
+    // Seret berkas dari Explorer langsung ke pustaka (tanpa tombol Impor).
+    std::function<void(const QStringList &)> onFilesDropped;
+    explicit GasMediaList(QWidget *parent = nullptr)
+        : QListWidget(parent)
+    {
+        setAcceptDrops(true);
+        viewport()->setAcceptDrops(true);
+    }
     // Geser kursor di atas thumbnail untuk menelusuri isi media (seperti skimming di CapCut).
     std::function<void(QListWidgetItem *, double)> onHover;
     std::function<void(QListWidgetItem *)> onHoverEnd;
 
 protected:
+    static QStringList localFiles(const QMimeData *mime)
+    {
+        QStringList files;
+        for (const QUrl &url : mime->urls()) {
+            if (!url.isLocalFile())
+                continue;
+            const QFileInfo info(url.toLocalFile());
+            if (info.isFile())
+                files << info.absoluteFilePath();
+            else if (info.isDir())
+                for (const auto &entry : QDir(info.absoluteFilePath()).entryInfoList(QDir::Files, QDir::Name))
+                    files << entry.absoluteFilePath();
+        }
+        return files;
+    }
+    void dragEnterEvent(QDragEnterEvent *e) override
+    {
+        if (e->source() != this && e->mimeData()->hasUrls())
+            e->acceptProposedAction();
+        else
+            e->ignore();
+    }
+    void dragMoveEvent(QDragMoveEvent *e) override
+    {
+        if (e->source() != this && e->mimeData()->hasUrls())
+            e->acceptProposedAction();
+        else
+            e->ignore();
+    }
+    void dropEvent(QDropEvent *e) override
+    {
+        if (e->source() == this || !onFilesDropped) {
+            e->ignore();
+            return;
+        }
+        const auto files = localFiles(e->mimeData());
+        if (files.isEmpty()) {
+            e->ignore();
+            return;
+        }
+        e->acceptProposedAction();
+        onFilesDropped(files);
+    }
     void mouseMoveEvent(QMouseEvent *e) override
     {
         QListWidget::mouseMoveEvent(e);
@@ -632,6 +749,8 @@ void MainWindow::setupGasPanels()
     media->setWordWrap(true);
     media->setDragEnabled(true);
     media->setDragDropMode(QAbstractItemView::DragOnly);
+    media->setAcceptDrops(true);
+    media->viewport()->setAcceptDrops(true);
     tabs->addTab(mediaPage, "▶ Media");
     media->setGridSize(QSize(118, 96));
     media->setIconSize(QSize(104, 58));
@@ -661,7 +780,7 @@ void MainWindow::setupGasPanels()
             item->setHidden(!text.isEmpty() && !name.contains(text, Qt::CaseInsensitive));
         }
     });
-    auto hint = new QLabel(T("Click Import to add videos, photos, or audio.\n"
+    auto hint = new QLabel(T("Drop videos, photos or audio here, or click Import.\n"
                              "Double-click a media item to put it on the timeline."), media);
     hint->setWordWrap(true);
     hint->setAlignment(Qt::AlignCenter);
@@ -691,7 +810,8 @@ void MainWindow::setupGasPanels()
         auto item = findItem(file);
         if (!item)
             return;
-        QPixmap pix(thumbPath(file));
+        const bool audioOnly = gasIsAudioFile(file);
+        QPixmap pix = audioOnly ? QPixmap() : QPixmap(thumbPath(file));
         QString info;
         if (pix.isNull()) {
             Mlt::Producer p(MLT.profile(), file.toUtf8().constData());
@@ -699,11 +819,15 @@ void MainWindow::setupGasPanels()
                 const int length = p.get_length();
                 const bool still = length > 100000;
                 const int frame = still ? 0 : qMin(length - 1, qRound(MLT.profile().fps()));
-                QImage img = MLT.image(p, frame, 208, 116);
-                if (!img.isNull()) {
-                    pix = QPixmap::fromImage(img);
-                    QDir().mkpath(QFileInfo(thumbPath(file)).absolutePath());
-                    pix.save(thumbPath(file), "JPG", 80);
+                if (audioOnly) {
+                    pix = gasAudioThumb(208, 116);
+                } else {
+                    QImage img = MLT.image(p, frame, 208, 116);
+                    if (!img.isNull()) {
+                        pix = QPixmap::fromImage(img);
+                        QDir().mkpath(QFileInfo(thumbPath(file)).absolutePath());
+                        pix.save(thumbPath(file), "JPG", 80);
+                    }
                 }
                 if (!still) {
                     const int secs = qRound(length / MLT.profile().fps());
@@ -733,7 +857,7 @@ void MainWindow::setupGasPanels()
         if (!QSettings().value("gas/hoverPreview", true).toBool())
             return;
         const QString file = item->data(Qt::UserRole).toString();
-        if (file.isEmpty())
+        if (file.isEmpty() || gasIsAudioFile(file))
             return;
         if (skim->file != file) {
             skim->file = file;
@@ -765,6 +889,8 @@ void MainWindow::setupGasPanels()
     };
     media->onHoverEnd = [skim, thumbPath](QListWidgetItem *item) {
         const QString file = item->data(Qt::UserRole).toString();
+        if (gasIsAudioFile(file))
+            return;
         QPixmap pix(thumbPath(file));
         if (!pix.isNull())
             item->setIcon(QIcon(pix.scaled(208, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
@@ -772,14 +898,24 @@ void MainWindow::setupGasPanels()
         skim->producer.reset();
     };
 
-    auto saveLibrary = [media]() {
+    // Pustaka media milik PROYEK: daftar disimpan per berkas proyek dan diganti saat proyek berganti.
+    auto libraryKey = [](const QString &projectFile) {
+        if (projectFile.isEmpty())
+            return QString();
+        return QStringLiteral("gas/lib2/")
+               + QString::fromLatin1(QCryptographicHash::hash(projectFile.toUtf8(), QCryptographicHash::Md5).toHex());
+    };
+    auto saveLibrary = [this, media, libraryKey]() {
+        const QString key = libraryKey(m_currentFile);
+        if (key.isEmpty())
+            return; // proyek belum bernama: daftar hanya hidup selama sesi
         QStringList files;
         for (int r = 0; r < media->count(); ++r) {
             const QString file = media->item(r)->data(Qt::UserRole).toString();
             if (!file.isEmpty())
                 files << file;
         }
-        QSettings().setValue("gas/library", files);
+        QSettings().setValue(key, files);
     };
     auto updateHint = [media, hint]() {
         hint->setVisible(media->count() == 0);
@@ -796,7 +932,7 @@ void MainWindow::setupGasPanels()
         item->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
         QPixmap placeholder(104, 58);
         placeholder.fill(QColor("#2a2a30"));
-        item->setIcon(QIcon(placeholder));
+        item->setIcon(QIcon(gasIsAudioFile(file) ? gasAudioThumb(208, 116) : placeholder));
         thumbQueue->append(file);
         if (!thumbTimer->isActive())
             thumbTimer->start();
@@ -816,6 +952,11 @@ void MainWindow::setupGasPanels()
         addMedia(file);
         saveLibrary();
         showStatusMessage(T("Added to library"));
+    };
+    media->onFilesDropped = [addMedia, saveLibrary](const QStringList &files) {
+        for (const auto &file : files)
+            addMedia(file);
+        saveLibrary();
     };
     connect(importButton, &QPushButton::clicked, media,
             [this, addMedia, saveLibrary]() {
@@ -845,8 +986,25 @@ void MainWindow::setupGasPanels()
                 });
                 menu.exec(media->viewport()->mapToGlobal(pos));
             });
-    for (const auto &file : QSettings().value("gas/library").toStringList())
+    for (const auto &file : QSettings().value(libraryKey(m_currentFile)).toStringList())
         addMedia(file);
+    gasLibraryProjectChanged = [this, media, thumbQueue, libraryKey, addMedia, saveLibrary, updateHint](
+                                   const QString &oldFile, const QString &newFile) {
+        // Untitled yang baru disimpan (Save As / simpan otomatis): daftar dibawa ke berkas baru.
+        const bool justSaved = oldFile.isEmpty() && !newFile.isEmpty() && media->count() > 0
+                               && QFileInfo(newFile).lastModified().secsTo(QDateTime::currentDateTime()) < 15
+                               && !QSettings().contains(libraryKey(newFile));
+        if (justSaved) {
+            saveLibrary();
+            return;
+        }
+        media->clear();
+        thumbQueue->clear();
+        if (!newFile.isEmpty())
+            for (const auto &file : QSettings().value(libraryKey(newFile)).toStringList())
+                addMedia(file);
+        updateHint();
+    };
     {
         // Keep the hint centred whenever the list is resized or shown.
         struct Watcher : QObject
@@ -874,23 +1032,21 @@ void MainWindow::setupGasPanels()
     });
 
     auto audio = page("♪ Audio");
-    card(audio, T("Mute"), [this]() { gasFilter("gasVolume", "volume", {{"level", "-70"}}); });
-    card(audio, T("Volume 0 dB"), [this]() { gasFilter("gasVolume", "volume", {{"level", "0"}}); });
-    card(audio, T("Boost 6 dB"), [this]() { gasFilter("gasVolume", "volume", {{"level", "6"}}); });
     card(audio, T("Audio fade in"), [this]() {
         gasFilter("gasAudioIn", "volume", {{"level", "00:00:00.000=-60;00:00:01.000=0"}});
     });
     card(audio, T("Cut silence"), [this]() { cutSilenceInSelection(); });
     card(audio, T("Detect beats"), [this]() { detectBeatsInSelection(); });
+    card(audio, T("Reverb"), [this]() { gasFilter("gasReverb", "ladspa.1216", {}); });
+    card(audio, T("Noise reduction"), [this]() { gasFilter("gasDenoise", "rnnoise", {}); });
+    card(audio, T("Normalize"), [this]() { gasFilter("gasNormalize", "dynamic_loudness", {}); });
     card(audio, T("Voiceover"), [this]() {
         if (auto record = Actions["timelineRecordAudioAction"])
             record->trigger();
     });
 
     auto addText = [this](const QString &value, const QString &geometry, int size) {
-        gasFilter("gasText",
-                  "qtext",
-                  {{"argument", value},
+        gasInsertText({{"argument", value},
                    {"geometry", geometry},
                    {"size", QString::number(size)},
                    {"family", "Segoe UI"},
@@ -898,7 +1054,7 @@ void MainWindow::setupGasPanels()
                    {"olcolour", "#ff000000"},
                    {"outline", "3"},
                    {"halign", "center"},
-                   {"valign", "middle"}});
+                   {"valign", "middle"}}, value);
     };
     const int w = 1920, h = 1080;
     auto rect = [](int y, int height) { return QString("0%/%1%:100%x%2%:100").arg(y).arg(height); };
@@ -926,9 +1082,7 @@ void MainWindow::setupGasPanels()
             const auto value = QInputDialog::getText(this, name, T("Text"), QLineEdit::Normal, name, &ok);
             if (!ok)
                 return;
-            gasFilter("gasText",
-                      "qtext",
-                      {{"argument", value},
+            gasInsertText({{"argument", value},
                        {"geometry", style.geometry},
                        {"size", QString::number(style.size)},
                        {"family", style.family},
@@ -939,7 +1093,7 @@ void MainWindow::setupGasPanels()
                        {"outline", QString::number(style.outline)},
                        {"pad", QString::number(style.bg[1] == '0' && style.bg[2] == '0' ? 0 : 24)},
                        {"halign", style.halign},
-                       {"valign", "middle"}});
+                       {"valign", "middle"}}, value);
         });
         previewCard->onClick = registered.second;
         const QString key = registered.first;
@@ -1067,6 +1221,13 @@ void MainWindow::setupGasPanels()
     card(effects, T("Mirror"), [this]() { gasFilter("gasMirror", "mirror", {{"mirror", "flip"}}); });
     card(effects, T("Invert colors"), [this]() { gasFilter("gasInvert", "invert", {}); });
     card(effects, T("Charcoal"), [this]() { gasFilter("gasCharcoal", "charcoal", {}); });
+    card(effects, T("Vignette"), [this]() {
+        gasFilter("gasVignette", "vignette", {{"radius", "0.5"}, {"smooth", "0.8"}, {"opacity", "0"}});
+    });
+    card(effects, T("Glow"), [this]() { gasFilter("gasGlow", "frei0r.glow", {{"0", "0.5"}}); });
+    card(effects, T("Sharpen"), [this]() { gasFilter("gasSharpen", "frei0r.sharpness", {{"0", "0.5"}, {"1", "0.5"}}); });
+    card(effects, T("Pixelate"), [this]() { gasFilter("gasPixelate", "frei0r.pixeliz0r", {{"0", "0.04"}, {"1", "0.04"}}); });
+    card(effects, T("Old film"), [this]() { gasFilter("gasOldFilm", "oldfilm", {}); });
     card(effects, T("Grain"), [this]() { gasFilter("gasGrain", "grain", {{"noise", "40"}}); });
 
     // Kurva kecepatan: filter Time Remap resmi (kecepatan berubah di sepanjang klip lewat keyframe).
@@ -1263,6 +1424,9 @@ void MainWindow::setupGasPanels()
     QTimer::singleShot(100, this, [this, library, detail]() {
         // Dibuat setelah konstruktor MainWindow selesai, karena Inspector memakai MAIN.
         detail->setWidget(new Gas::Inspector(detail));
+        // Judul dock ganda dihapus: nama panel sudah ada di tab.
+        detail->setTitleBarWidget(new QWidget(detail));
+        m_filtersDock->setTitleBarWidget(new QWidget(m_filtersDock));
         applyGasLayout();
         m_playlistDock->hide();
         m_filesDock->hide();
@@ -1273,5 +1437,6 @@ void MainWindow::setupGasPanels()
         detail->show();
         detail->raise();
         resizeDocks({library, detail}, {width() * 30 / 100, width() * 24 / 100}, Qt::Horizontal);
+        GasStyle::themeAllWidgets();
     });
 }

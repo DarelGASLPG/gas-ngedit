@@ -433,7 +433,6 @@ TimelineDock::TimelineDock(QWidget *parent)
         if (auto hidden = Actions[name])
             addAction(hidden);
     toolbar->addSeparator();
-    toolbar->addAction(tr("Volume"), this, []() { MAIN.addClipFilter("audioGain", true); });
     toolbar->addAction(tr("Color"), this, [this]() {
         const int track = currentTrack();
         if (track < 0)
@@ -5335,6 +5334,35 @@ bool TimelineDock::gasDropClipToLibrary(int trackIndex, int clipIndex, int globa
     const QString file = Util::GetFilenameFromProducer(info->producer);
     if (!file.isEmpty() && QFileInfo::exists(file) && MAIN.gasAddToLibrary)
         MAIN.gasAddToLibrary(file);
+    return true;
+}
+
+bool TimelineDock::gasMoveClipToNewTrack(int trackIndex, int clipIndex, int position)
+{
+    // Tarik klip ke atas track teratas: buat track video baru di atasnya dan pindahkan klip ke sana.
+    // Semuanya satu langkah undo, jadi Ctrl+Z mengembalikan klip dan menghapus track barunya sekaligus.
+    if (trackIndex != 0 || clipIndex < 0 || trackIndex >= m_model.trackList().size())
+        return false;
+    if (m_model.trackList().at(trackIndex).type != VideoTrackType || isTrackLocked(trackIndex))
+        return false;
+    auto info = m_model.getClipInfo(trackIndex, clipIndex);
+    if (!info || !info->producer || !info->producer->is_valid() || info->producer->is_blank())
+        return false;
+    const int delta = qMax(0, position) - info->start;
+    MAIN.undoStack()->beginMacro(T("Move clip to new track"));
+    if (m_selection.selectedTrack != -1)
+        setSelection();
+    MAIN.undoStack()->push(new Timeline::AddTrackCommand(m_model, true));
+    auto command = new Timeline::MoveClipCommand(*this,
+                                                 -1,
+                                                 delta,
+                                                 false,
+                                                 Settings.timelineRippleAllTracks(),
+                                                 Settings.timelineRippleMarkers());
+    command->addClip(trackIndex + 1, clipIndex);
+    setSelection();
+    MAIN.undoStack()->push(command);
+    MAIN.undoStack()->endMacro();
     return true;
 }
 

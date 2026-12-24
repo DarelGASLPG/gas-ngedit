@@ -101,6 +101,18 @@ Player::Player(QWidget *parent)
     tabLayout->setSpacing(8);
     tabLayout->addWidget(m_tabs);
     connect(m_tabs, &QTabBar::tabBarClicked, this, &Player::onTabBarClicked);
+    // GAS NGEDIT: tab Source/Project disembunyikan. Pratinjau media dari pustaka tampil
+    // otomatis dan kembali ke proyek begitu timeline disentuh; label ini menjelaskannya.
+    m_tabs->hide();
+    m_modeLabel = new QLabel(this);
+    m_modeLabel->setObjectName(QStringLiteral("gasPreviewMode"));
+    m_modeLabel->setStyleSheet(QStringLiteral("color:#b79be0;font-weight:600;padding:2px 8px;"));
+    m_modeLabel->setText(T("Media preview — click the timeline to go back to the project"));
+    m_modeLabel->hide();
+    tabLayout->addWidget(m_modeLabel);
+    connect(m_tabs, &QTabBar::currentChanged, this, [this](int i) {
+        m_modeLabel->setVisible(i == SourceTabIndex);
+    });
 
     // Add status bar.
     m_statusLabel = new StatusLabelWidget();
@@ -982,7 +994,8 @@ void Player::onProducerOpened(bool play)
     connectTransport(MLT.transportControl());
 
     if (play || (MLT.isClip() && !MLT.isClosedClip())) {
-        if (m_pauseAfterOpen) {
+        // GAS NGEDIT: membuka atau berpindah pratinjau tidak pernah memutar otomatis.
+        if (m_pauseAfterOpen || MLT.isClip() || MLT.isMultitrack()) {
             m_pauseAfterOpen = false;
             if (MLT.isClip()) {
                 pause();
@@ -1162,7 +1175,7 @@ void Player::setStatusLabel(const QString &text,
                             QAction *action,
                             QPalette::ColorRole role)
 {
-    m_statusLabel->setWidth(m_scrubber->width() - m_tabs->width());
+    m_statusLabel->setWidth(qMax(260, width() - 48));
     m_statusLabel->showText(text, timeoutSeconds, action, role);
 }
 
@@ -1347,9 +1360,21 @@ void Player::applyGasLook()
         Actions[key]->setVisible(false);
     for (auto action : m_optionsToolBar->actions()) {
         auto widget = m_optionsToolBar->widgetForAction(action);
-        if (widget && widget != m_volumeButton && !widget->property("gasKeep").toBool())
+        if (widget && !widget->property("gasKeep").toBool())
             action->setVisible(false);
     }
+    // Timecode: lebar mengikuti font setelah stylesheet diterapkan, tanpa tombol naik/turun.
+    auto fitTimecode = [this]() {
+        const QFontMetrics fm(m_positionSpinner->font());
+        const int w = fm.horizontalAdvance(QStringLiteral("00:00:00.000")) + 44;
+        m_positionSpinner->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        m_positionSpinner->setAlignment(Qt::AlignCenter);
+        m_positionSpinner->setFixedWidth(w);
+        m_durationLabel->setFixedWidth(fm.horizontalAdvance(QStringLiteral("00:00:00.000")) + 16);
+        layoutToolbars();
+    };
+    fitTimecode();
+    QTimer::singleShot(0, this, fitTimecode);
     m_inSelectedToolBar->hide();
     auto update = [this]() { m_scrubber->setVisible(m_tabs->currentIndex() == SourceTabIndex); };
     connect(m_tabs, &QTabBar::currentChanged, this, update);

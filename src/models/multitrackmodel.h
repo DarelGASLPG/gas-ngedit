@@ -109,6 +109,8 @@ public:
         AudioRoleRole,     /// track only
         KeyframesRole,     /// clip only: frames of keyframes in its filters
         GasColorRole,      /// clip only: warna klip kustom (string, kosong = bawaan)
+        GasGainRole,       /// clip only: penguat volume klip (linear), dipakai tinggi gelombang
+        GasKeysRole,       /// clip only: true bila transform klip punya keyframe
     };
 
     explicit MultitrackModel(QObject *parent = 0);
