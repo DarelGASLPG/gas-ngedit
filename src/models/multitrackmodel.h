@@ -203,6 +203,7 @@ public slots:
     void setTrackMute(int row, bool mute);
     void setTrackHidden(int row, bool hidden);
     void setTrackComposite(int row, bool composite);
+    void updateBottomTrackAlpha();
     void setTrackLock(int row, bool lock);
     void setTrackGain(int row, double gain);
     int trimClipIn(int trackIndex, int clipIndex, int delta, bool ripple, bool rippleAllTracks);
@@ -299,6 +300,7 @@ private:
     bool warnIfInvalid(Mlt::Service &service);
     Mlt::Transition *getVideoBlendTransition(int trackIndex) const;
     void refreshVideoBlendTransitions();
+    bool bottomTrackNeedsAlpha(int mltIndex) const;
     int bottomVideoTrackMltIndex() const;
     bool hasEmptyTrack(TrackType trackType) const;
     Mlt::Filter *ensureTrackAudioLevelFilter(Mlt::Producer *track, int mltTrackIndex) const;

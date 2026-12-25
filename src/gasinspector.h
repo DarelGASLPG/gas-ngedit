@@ -109,6 +109,12 @@ private:
     void buildColorTab(QWidget *page);
     void commitColor();
     void refreshColor();
+    void buildChromaTab(QWidget *page);
+    void commitChroma();
+    void refreshChroma();
+    void buildMaskTab(QWidget *page);
+    void commitMask();
+    void refreshMask();
     void commitTransform(const QString &text, int mergeId = -1);
     Transform readTransform(const ClipRef &clip, int length) const;
     void refreshValues();
@@ -162,6 +168,22 @@ private:
     QSlider *m_color[5] = {};
     QLabel *m_colorValue[5] = {};
     QTimer *m_colorTimer = nullptr;
+    // Chroma key banyak warna
+    QListWidget *m_chromaList = nullptr;
+    QSlider *m_chromaStrength = nullptr;
+    QSlider *m_chromaSoft = nullptr;
+    QLabel *m_chromaStrengthValue = nullptr;
+    QLabel *m_chromaSoftValue = nullptr;
+    QPushButton *m_chromaAdd = nullptr;
+    QPushButton *m_chromaRemove = nullptr;
+    QTimer *m_chromaTimer = nullptr;
+    QStringList m_chromaColors;
+    // Masker bentuk
+    QComboBox *m_maskShape = nullptr;
+    QSlider *m_mask[6] = {};
+    QLabel *m_maskValue[6] = {};
+    QCheckBox *m_maskInvert = nullptr;
+    QTimer *m_maskTimer = nullptr;
 
     QSlider *m_volume;
     QDoubleSpinBox *m_volumeSpin, *m_fadeIn, *m_fadeOut;

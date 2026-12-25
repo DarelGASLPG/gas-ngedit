@@ -3742,6 +3742,37 @@ bool MultitrackModel::hasEmptyTrack(TrackType trackType) const
     return isEmpty;
 }
 
+bool MultitrackModel::bottomTrackNeedsAlpha(int mltIndex) const
+{
+    QScopedPointer<Mlt::Producer> producer(m_tractor->track(mltIndex));
+    if (!producer || !producer->is_valid())
+        return false;
+    Mlt::Playlist playlist(*producer);
+    for (int i = 0; i < playlist.count(); ++i) {
+        QScopedPointer<Mlt::ClipInfo> info(playlist.clip_info(i));
+        if (!info || !info->producer)
+            continue;
+        Mlt::Producer parent(info->producer->parent());
+        if (!parent.is_valid())
+            continue;
+        for (int j = 0; j < parent.filter_count(); ++j) {
+            QScopedPointer<Mlt::Filter> f(parent.filter(j));
+            if (f && f->is_valid()) {
+                const QString tag = QString::fromUtf8(f->get("shotcut:filter"));
+                if (tag == QLatin1String("gasMask") || tag.startsWith(QLatin1String("gasChroma")))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+void MultitrackModel::updateBottomTrackAlpha()
+{
+    refreshVideoBlendTransitions();
+    MLT.refreshConsumer();
+}
+
 void MultitrackModel::refreshVideoBlendTransitions()
 {
     int a_track = bottomVideoTrackMltIndex();
@@ -3754,7 +3785,10 @@ void MultitrackModel::refreshVideoBlendTransitions()
                 if (transition->get_a_track() != 0) {
                     transition->set("a_track", a_track);
                 }
-                if (t.number) {
+                // Bottom track composites only when a clip there has a mask or
+                // chroma key, so alpha lands on the black background (CapCut look)
+                // without paying for a full-frame blend on every normal project.
+                if (t.number || bottomTrackNeedsAlpha(t.mlt_index)) {
                     transition->clear("disable");
                 } else {
                     transition->set("disable", 1);

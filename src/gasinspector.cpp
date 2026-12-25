@@ -22,6 +22,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -35,6 +36,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSlider>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -526,6 +528,12 @@ Inspector::Inspector(QWidget *parent)
     m_reloadTimer->setSingleShot(true);
     m_reloadTimer->setInterval(60);
     connect(m_reloadTimer, &QTimer::timeout, this, &Inspector::reload);
+    // Mask / chroma key need alpha composited onto the background even on the
+    // bottom track; re-evaluate after every undo-stack change (cheap scan).
+    connect(MAIN.undoStack(), &QUndoStack::indexChanged, this, []() {
+        if (MAIN.isMultitrackValid())
+            MAIN.timelineDock()->model()->updateBottomTrackAlpha();
+    });
 
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -536,12 +544,14 @@ Inspector::Inspector(QWidget *parent)
     auto audio = new QWidget;
     auto color = new QWidget;
     auto animation = new QWidget;
+    auto cutout = new QWidget;
     auto speed = new QWidget;
     auto text = new QWidget;
     m_textTab = m_tabs->addTab(text, T("Text"));
     m_tabs->setTabVisible(m_textTab, false);
     m_tabs->addTab(video, T("Video"));
     m_tabs->addTab(color, T("Color"));
+    m_tabs->addTab(cutout, T("Cutout"));
     m_tabs->addTab(audio, T("Audio"));
     m_tabs->addTab(speed, T("Speed"));
     m_tabs->addTab(animation, T("Animation"));
@@ -550,6 +560,39 @@ Inspector::Inspector(QWidget *parent)
     buildAudioTab(audio);
     buildAnimationTab(animation);
     buildColorTab(color);
+    {
+        auto outer = new QVBoxLayout(cutout);
+        outer->setContentsMargins(0, 0, 0, 0);
+        auto scroll = new QScrollArea(cutout);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto inner = new QWidget;
+        auto il = new QVBoxLayout(inner);
+        il->setContentsMargins(0, 4, 0, 8);
+        il->setSpacing(0);
+        auto heading = [inner](const QString &text) {
+            auto label = new QLabel(text, inner);
+            label->setStyleSheet("font-weight:700;color:#ececf1;padding:8px 12px 0 12px;");
+            return label;
+        };
+        auto chromaBox = new QWidget(inner);
+        auto maskBox = new QWidget(inner);
+        auto line = new QFrame(inner);
+        line->setFrameShape(QFrame::HLine);
+        line->setStyleSheet("color:#3b3b42;margin:6px 12px;");
+        il->addWidget(heading(T("Chroma key")));
+        il->addWidget(chromaBox);
+        il->addWidget(line);
+        il->addWidget(heading(T("Mask")));
+        il->addWidget(maskBox);
+        il->addStretch(1);
+        scroll->setWidget(inner);
+        outer->addWidget(scroll);
+        buildChromaTab(chromaBox);
+        buildMaskTab(maskBox);
+    }
+    m_tabs->tabBar()->setUsesScrollButtons(false);
+    m_tabs->tabBar()->setStyleSheet("QTabBar::tab { padding: 7px 9px; }");
     buildSpeedTab(speed);
     connect(m_tabs, &QTabWidget::currentChanged, m_tabs, [this](int) { Gas::fadeIn(m_tabs->currentWidget()); });
 
@@ -600,6 +643,8 @@ void Inspector::reload()
     refreshValues();
     refreshAudio();
     refreshColor();
+    refreshChroma();
+    refreshMask();
     refreshText();
     updateCoach();
 }
@@ -1281,6 +1326,337 @@ void Inspector::commitText(const QString &name, const QString &value, int mergeI
     }
 }
 
+// ---- Chroma key banyak warna
+//
+// Setiap warna yang dihapus adalah satu filter frei0r.select0r dengan operasi "Minimum",
+// sehingga alpha dari filter-filter itu saling menumpuk (warna mana pun yang cocok jadi transparan).
+
+static const int kChromaMax = 4;
+static const char *kChromaTagFmt = "gasChroma%1";
+
+static QString chromaHex(const QColor &c)
+{
+    return c.name(QColor::HexRgb);
+}
+
+static QColor chromaParse(const QString &text)
+{
+    if (text.size() == 9 && text.startsWith('#')) // MLT: #rrggbbaa
+        return QColor(QStringLiteral("#") + text.mid(1, 6));
+    return QColor(text);
+}
+
+static QIcon chromaSwatch(const QColor &c)
+{
+    QPixmap pm(18, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QColor("#55555f"));
+    p.setBrush(c);
+    p.drawRoundedRect(QRectF(1, 1, 16, 16), 4, 4);
+    return QIcon(pm);
+}
+
+void Inspector::buildChromaTab(QWidget *page)
+{
+    auto root = new QVBoxLayout(page);
+    root->setContentsMargins(12, 10, 12, 10);
+    root->setSpacing(8);
+    auto note = new QLabel(T("Pick the colors to remove, for example the green of a green screen. In the color window, use Pick Screen Color and click the color in the preview. Use this on a clip placed on an upper track."),
+                           page);
+    note->setWordWrap(true);
+    note->setStyleSheet("color:#8e8e98;");
+    root->addWidget(note);
+
+    m_chromaTimer = new QTimer(this);
+    m_chromaTimer->setSingleShot(true);
+    m_chromaTimer->setInterval(220);
+    connect(m_chromaTimer, &QTimer::timeout, this, &Inspector::commitChroma);
+
+    m_chromaList = new QListWidget(page);
+    m_chromaList->setMaximumHeight(112);
+    m_chromaList->setIconSize(QSize(18, 18));
+    root->addWidget(m_chromaList);
+
+    auto buttons = new QHBoxLayout;
+    m_chromaAdd = new QPushButton(T("+ Add color"), page);
+    m_chromaAdd->setProperty("accent", true);
+    m_chromaRemove = new QPushButton(T("Remove"), page);
+    buttons->addWidget(m_chromaAdd);
+    buttons->addWidget(m_chromaRemove);
+    root->addLayout(buttons);
+
+    auto slider = [&](const char *label, QSlider *&s, QLabel *&value, int max, int def) {
+        auto row = new QHBoxLayout;
+        auto name = new QLabel(T(label), page);
+        name->setMinimumWidth(92);
+        s = new QSlider(Qt::Horizontal, page);
+        s->setRange(0, max);
+        s->setValue(def);
+        value = new QLabel(QString::number(def), page);
+        value->setMinimumWidth(36);
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(name);
+        row->addWidget(s, 1);
+        row->addWidget(value);
+        root->addLayout(row);
+    };
+    slider("Strength", m_chromaStrength, m_chromaStrengthValue, 100, 20);
+    slider("Edge softness", m_chromaSoft, m_chromaSoftValue, 60, 0);
+    m_chromaStrength->setToolTip(T("How close a color must be to count as the picked color"));
+    m_chromaSoft->setToolTip(T("Fades the edge between kept and removed areas"));
+    root->addStretch(1);
+
+    auto onSlider = [this]() {
+        m_chromaStrengthValue->setText(QString::number(m_chromaStrength->value()));
+        m_chromaSoftValue->setText(QString::number(m_chromaSoft->value()));
+        if (!m_busy && !m_chromaColors.isEmpty())
+            m_chromaTimer->start();
+    };
+    connect(m_chromaStrength, &QSlider::valueChanged, this, onSlider);
+    connect(m_chromaSoft, &QSlider::valueChanged, this, onSlider);
+
+    auto pick = [this](const QColor &initial) -> QColor {
+        QColorDialog dialog(initial.isValid() ? initial : QColor("#00c800"), this);
+        dialog.setWindowTitle(T("Color to remove"));
+        dialog.setOption(QColorDialog::DontUseNativeDialog, true);
+        return dialog.exec() == QDialog::Accepted ? dialog.selectedColor() : QColor();
+    };
+    connect(m_chromaAdd, &QPushButton::clicked, this, [this, pick]() {
+        if (!m_clip.isValid())
+            return;
+        if (m_chromaColors.size() >= kChromaMax) {
+            MAIN.showStatusMessage(T("You can remove up to 4 colors per clip."));
+            return;
+        }
+        const QColor c = pick(QColor());
+        if (!c.isValid())
+            return;
+        m_chromaColors << chromaHex(c);
+        commitChroma();
+        refreshChroma();
+    });
+    connect(m_chromaRemove, &QPushButton::clicked, this, [this]() {
+        const int row = m_chromaList->currentRow();
+        if (row < 0 || row >= m_chromaColors.size())
+            return;
+        m_chromaColors.removeAt(row);
+        commitChroma();
+        refreshChroma();
+    });
+    connect(m_chromaList, &QListWidget::itemDoubleClicked, this, [this, pick](QListWidgetItem *item) {
+        const int row = m_chromaList->row(item);
+        if (row < 0 || row >= m_chromaColors.size())
+            return;
+        const QColor c = pick(QColor(m_chromaColors[row]));
+        if (!c.isValid())
+            return;
+        m_chromaColors[row] = chromaHex(c);
+        commitChroma();
+        refreshChroma();
+    });
+}
+
+void Inspector::commitChroma()
+{
+    if (!m_clip.isValid())
+        return;
+    const QString delta = QString::number(m_chromaStrength->value() / 100.0, 'f', 3);
+    const QString slope = QString::number(m_chromaSoft->value() / 100.0, 'f', 3);
+    static const QStringList names{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "threads"};
+    struct Change { QString tag; Props before, after; };
+    QList<Change> changes;
+    for (int i = 0; i < kChromaMax; ++i) {
+        const QString tag = QString(kChromaTagFmt).arg(i);
+        Props after;
+        if (i < m_chromaColors.size())
+            after << qMakePair(QString("0"), m_chromaColors[i]) << qMakePair(QString("1"), QString("1"))
+                  << qMakePair(QString("2"), delta) << qMakePair(QString("3"), delta)
+                  << qMakePair(QString("4"), delta) << qMakePair(QString("5"), slope)
+                  << qMakePair(QString("6"), QString("0")) << qMakePair(QString("7"), QString("0.5"))
+                  << qMakePair(QString("8"), QString("0.9")) << qMakePair(QString("9"), QString("0.5"))
+                  << qMakePair(QString("threads"), QString("0"));
+        const Props before = readFilter(m_clip, tag, names);
+        if (before != after)
+            changes.append({tag, before, after});
+    }
+    if (changes.isEmpty())
+        return;
+    auto stack = MAIN.undoStack();
+    stack->beginMacro(T("Chroma key"));
+    for (const auto &c : changes)
+        push(new FilterCommand(m_clip, c.tag, "frei0r.select0r", c.before, c.after, T("Chroma key")));
+    stack->endMacro();
+}
+
+void Inspector::refreshChroma()
+{
+    m_busy = true;
+    m_chromaColors.clear();
+    int strength = 20, soft = 0;
+    if (m_clip.isValid()) {
+        static const QStringList names{"0", "2", "5"};
+        for (int i = 0; i < kChromaMax; ++i) {
+            const Props p = readFilter(m_clip, QString(kChromaTagFmt).arg(i), names);
+            if (p.size() < 3)
+                break;
+            const QColor c = chromaParse(p[0].second);
+            if (!c.isValid())
+                break;
+            m_chromaColors << chromaHex(c);
+            if (i == 0) {
+                strength = qRound(p[1].second.toDouble() * 100.0);
+                soft = qRound(p[2].second.toDouble() * 100.0);
+            }
+        }
+    }
+    m_chromaList->clear();
+    for (const QString &hex : m_chromaColors) {
+        auto item = new QListWidgetItem(chromaSwatch(QColor(hex)), hex.toUpper());
+        m_chromaList->addItem(item);
+    }
+    if (m_chromaList->count() > 0)
+        m_chromaList->setCurrentRow(m_chromaList->count() - 1);
+    m_chromaStrength->setValue(strength);
+    m_chromaSoft->setValue(soft);
+    m_chromaStrengthValue->setText(QString::number(strength));
+    m_chromaSoftValue->setText(QString::number(soft));
+    m_chromaRemove->setEnabled(m_chromaList->count() > 0);
+    m_chromaAdd->setEnabled(m_clip.isValid());
+    m_busy = false;
+}
+
+// ---- Masker bentuk
+//
+// Satu filter frei0r.alphaspot menulis bentuk ke kanal alpha klip. "Minimum" mempertahankan
+// transparansi yang sudah ada (stiker, teks); "Subtract" membalik bentuk menjadi lubang.
+
+static const char *kMaskTag = "gasMask";
+
+void Inspector::buildMaskTab(QWidget *page)
+{
+    auto root = new QVBoxLayout(page);
+    root->setContentsMargins(12, 10, 12, 10);
+    root->setSpacing(8);
+
+    m_maskTimer = new QTimer(this);
+    m_maskTimer->setSingleShot(true);
+    m_maskTimer->setInterval(120);
+    connect(m_maskTimer, &QTimer::timeout, this, &Inspector::commitMask);
+
+    auto shapeRow = new QHBoxLayout;
+    auto shapeLabel = new QLabel(T("Shape"), page);
+    shapeLabel->setMinimumWidth(92);
+    m_maskShape = new QComboBox(page);
+    m_maskShape->addItem(T("No mask"));
+    m_maskShape->addItem(T("Rectangle"));
+    m_maskShape->addItem(T("Ellipse"));
+    m_maskShape->addItem(T("Triangle"));
+    m_maskShape->addItem(T("Diamond"));
+    shapeRow->addWidget(shapeLabel);
+    shapeRow->addWidget(m_maskShape, 1);
+    root->addLayout(shapeRow);
+
+    struct Def { const char *label; int min, max, value; };
+    static const Def defs[6] = {{"Position X", 0, 100, 50}, {"Position Y", 0, 100, 50},
+                                {"Width", 1, 200, 50},       {"Height", 1, 200, 50},
+                                {"Rotation", -180, 180, 0},  {"Softness", 0, 100, 10}};
+    for (int i = 0; i < 6; ++i) {
+        auto row = new QHBoxLayout;
+        auto name = new QLabel(T(defs[i].label), page);
+        name->setMinimumWidth(92);
+        m_mask[i] = new QSlider(Qt::Horizontal, page);
+        m_mask[i]->setRange(defs[i].min, defs[i].max);
+        m_mask[i]->setValue(defs[i].value);
+        m_maskValue[i] = new QLabel(QString::number(defs[i].value), page);
+        m_maskValue[i]->setMinimumWidth(36);
+        m_maskValue[i]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(name);
+        row->addWidget(m_mask[i], 1);
+        row->addWidget(m_maskValue[i]);
+        root->addLayout(row);
+        connect(m_mask[i], &QSlider::valueChanged, this, [this, i](int v) {
+            m_maskValue[i]->setText(QString::number(v));
+            if (!m_busy && m_maskShape->currentIndex() > 0)
+                m_maskTimer->start();
+        });
+    }
+    m_maskInvert = new QCheckBox(T("Invert mask"), page);
+    m_maskInvert->setToolTip(T("Hide the inside of the shape instead of the outside"));
+    root->addWidget(m_maskInvert);
+    connect(m_maskInvert, &QCheckBox::toggled, this, [this]() {
+        if (!m_busy && m_maskShape->currentIndex() > 0)
+            m_maskTimer->start();
+    });
+    connect(m_maskShape, &QComboBox::currentIndexChanged, this, [this](int index) {
+        for (auto slider : m_mask)
+            slider->setEnabled(index > 0);
+        m_maskInvert->setEnabled(index > 0);
+        if (!m_busy)
+            commitMask();
+    });
+    for (auto slider : m_mask)
+        slider->setEnabled(false);
+    m_maskInvert->setEnabled(false);
+    root->addStretch(1);
+}
+
+void Inspector::commitMask()
+{
+    if (!m_clip.isValid())
+        return;
+    static const QStringList names{"0", "1", "2", "3", "4", "5", "6", "9", "threads"};
+    auto num = [](double x) { return QString::number(x, 'f', 4); };
+    Props after;
+    const int shape = m_maskShape->currentIndex();
+    if (shape > 0) {
+        after << qMakePair(QString("0"), num((shape - 1) / 3.0))
+              << qMakePair(QString("1"), num(m_mask[0]->value() / 100.0))
+              << qMakePair(QString("2"), num(m_mask[1]->value() / 100.0))
+              << qMakePair(QString("3"), num(m_mask[2]->value() / 200.0))
+              << qMakePair(QString("4"), num(m_mask[3]->value() / 200.0))
+              << qMakePair(QString("5"), num(0.5 + m_mask[4]->value() / 360.0))
+              << qMakePair(QString("6"), num(m_mask[5]->value() / 100.0))
+              << qMakePair(QString("9"), QString(m_maskInvert->isChecked() ? "1.0000" : "0.5000"))
+              << qMakePair(QString("threads"), QString("1"));
+    }
+    const Props before = readFilter(m_clip, kMaskTag, names);
+    if (before == after)
+        return;
+    push(new FilterCommand(m_clip, kMaskTag, "frei0r.alphaspot", before, after, T("Mask")));
+}
+
+void Inspector::refreshMask()
+{
+    m_busy = true;
+    int shape = 0, v[6] = {50, 50, 50, 50, 0, 10};
+    bool invert = false;
+    if (m_clip.isValid()) {
+        static const QStringList names{"0", "1", "2", "3", "4", "5", "6", "9"};
+        const Props p = readFilter(m_clip, kMaskTag, names);
+        if (p.size() == names.size()) {
+            shape = qBound(0, qRound(p[0].second.toDouble() * 3.0), 3) + 1;
+            v[0] = qRound(p[1].second.toDouble() * 100.0);
+            v[1] = qRound(p[2].second.toDouble() * 100.0);
+            v[2] = qRound(p[3].second.toDouble() * 200.0);
+            v[3] = qRound(p[4].second.toDouble() * 200.0);
+            v[4] = qRound((p[5].second.toDouble() - 0.5) * 360.0);
+            v[5] = qRound(p[6].second.toDouble() * 100.0);
+            invert = p[7].second.toDouble() > 0.9;
+        }
+    }
+    m_maskShape->setCurrentIndex(shape);
+    for (int i = 0; i < 6; ++i) {
+        m_mask[i]->setValue(v[i]);
+        m_maskValue[i]->setText(QString::number(v[i]));
+        m_mask[i]->setEnabled(shape > 0);
+    }
+    m_maskInvert->setChecked(invert);
+    m_maskInvert->setEnabled(shape > 0);
+    m_busy = false;
+}
+
 // ---- Animasi preset
 
 struct Preset
@@ -1293,8 +1669,10 @@ struct Preset
 
 static const Preset kPresets[] = {
     {"Fade in", true, 0, false},     {"Zoom in", true, 1, false},    {"Slide in", true, 2, true},
-    {"Spin in", true, 3, false},     {"Fade out", false, 0, false},  {"Zoom out", false, 1, false},
-    {"Slide out", false, 2, true},   {"Spin out", false, 3, false},
+    {"Spin in", true, 3, false},     {"Pop in", true, 4, false},     {"Bounce in", true, 5, false},
+    {"Swing in", true, 6, false},    {"Fade out", false, 0, false},  {"Zoom out", false, 1, false},
+    {"Slide out", false, 2, true},   {"Spin out", false, 3, false},  {"Pop out", false, 4, false},
+    {"Bounce out", false, 5, false}, {"Swing out", false, 6, false},
 };
 
 void Inspector::buildSpeedTab(QWidget *page)
@@ -1613,7 +1991,31 @@ void Inspector::applyPreset(bool preview)
         t.keys[p].insert(a, k0);
         t.keys[p].insert(b, k1);
     };
+    // Jalur multi-titik (overshoot): titik (pecahan 0..1, nilai) ditulis untuk versi "masuk";
+    // versi "keluar" memakai jalur yang sama dibalik waktunya.
+    auto setPath = [&](int p, const QVector<QPair<double, double>> &pts) {
+        t.keys[p].clear();
+        for (const auto &pt : pts) {
+            Key k;
+            k.ease = easing;
+            k.value = pt.second;
+            const double f = preset.in ? pt.first : 1.0 - pt.first;
+            t.keys[p].insert(a + int(std::lround(f * (b - a))), k);
+        }
+    };
     switch (preset.kind) {
+    case 4: // pop: membesar melewati ukuran asli lalu mengendap
+        setPath(Scale, {{0.0, rest(Scale) * (1 - 0.95 * amount)}, {0.65, rest(Scale) * (1 + 0.15 * amount)}, {1.0, rest(Scale)}});
+        setPath(Opacity, {{0.0, rest(Opacity) * (1 - amount)}, {0.4, rest(Opacity)}, {1.0, rest(Opacity)}});
+        break;
+    case 5: // bounce: jatuh dari atas, memantul sedikit
+        setPath(PosY, {{0.0, rest(PosY) - 100.0 * amount}, {0.6, rest(PosY) + 7.0 * amount}, {0.8, rest(PosY) - 2.5 * amount}, {1.0, rest(PosY)}});
+        setPath(Opacity, {{0.0, rest(Opacity) * (1 - amount)}, {0.3, rest(Opacity)}, {1.0, rest(Opacity)}});
+        break;
+    case 6: // swing: berayun melewati sudut akhir
+        setPath(Rotate, {{0.0, rest(Rotate) - 35.0 * amount}, {0.6, rest(Rotate) + 12.0 * amount}, {0.85, rest(Rotate) - 4.0 * amount}, {1.0, rest(Rotate)}});
+        setPath(Opacity, {{0.0, rest(Opacity) * (1 - amount)}, {0.35, rest(Opacity)}, {1.0, rest(Opacity)}});
+        break;
     case 0:
         setKeys(Opacity, rest(Opacity) * (1 - amount), rest(Opacity));
         break;

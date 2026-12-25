@@ -17,6 +17,7 @@
 
 #include "mainwindow.h"
 #include "gasstyle.h"
+#include "gascollect.h"
 #include "gasinspector.h"
 #include "gasanim.h"
 #include "gasbeats.h"
@@ -2661,6 +2662,7 @@ bool MainWindow::open(QString url, const Mlt::Properties *properties, bool play,
             QStringList library;
             if (const char *stored = MLT.producer()->get(kGasLibraryProperty)) {
                 library = QString::fromUtf8(stored).split('\n', Qt::SkipEmptyParts);
+                library = Gas::resolveLibraryPaths(library, url);
             } else {
                 // Proyek lama (update 15 ke bawah): daftar disimpan di pengaturan per jalur berkas.
                 for (const QString &path : {url, QDir::fromNativeSeparators(url), QDir::toNativeSeparators(url)}) {
@@ -3092,6 +3094,7 @@ void MainWindow::setupGasTopBar()
         m_subtitlesDock->raise();
     });
     main->addAction(tr("Version history..."), this, &MainWindow::showGasVersions);
+    main->addAction(QCoreApplication::translate("Gas", "Collect project..."), this, [this]() { Gas::collectProject(this); });
     main->addMenu(ui->menuLanguage);
     auto info = main->addAction(tr("Show clip information"));
     info->setCheckable(true);
