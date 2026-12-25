@@ -3885,7 +3885,42 @@ void TimelineDock::initLoad()
     load(false);
 }
 
-// Audio selalu ke trek audio; video yang dijatuhkan di atas klip mendapat layer baru.
+// Audio selalu ke trek audio; video yang bertabrakan dengan klip lain mendapat layer baru di atas.
+static bool gasOverlaps(MultitrackModel &model, int trackIndex, int position, int duration)
+{
+    const int end = position + qMax(1, duration);
+    const int count = model.rowCount(model.index(trackIndex));
+    for (int i = qMax(0, model.clipIndex(trackIndex, position)); i < count; ++i) {
+        auto info = model.getClipInfo(trackIndex, i);
+        if (!info)
+            break;
+        if (info->start >= end)
+            break;
+        if (info->producer && !info->producer->is_blank() && info->start + info->frame_count > position)
+            return true;
+    }
+    return false;
+}
+
+int TimelineDock::gasDropPreview(int trackIndex, int position, int duration, bool audio) const
+{
+    auto &model = const_cast<MultitrackModel &>(m_model);
+    auto &tracks = model.trackList();
+    if (tracks.isEmpty())
+        return -1;
+    if (audio) {
+        if (trackIndex >= 0 && trackIndex < tracks.size() && tracks[trackIndex].type == AudioTrackType)
+            return trackIndex;
+        for (int i = 0; i < tracks.size(); ++i)
+            if (tracks[i].type == AudioTrackType)
+                return i;
+        return -2;
+    }
+    if (trackIndex < 0 || trackIndex >= tracks.size() || tracks[trackIndex].type == AudioTrackType)
+        trackIndex = 0;
+    return gasOverlaps(model, trackIndex, position, duration) ? -1 : trackIndex;
+}
+
 int TimelineDock::gasTrackFor(int trackIndex, int position, const QString &xmlOrUrls)
 {
     static const QRegularExpression audioFile("\\.(mp3|wav|m4a|aac|flac|ogg|opus|wma)\\b",
@@ -3894,26 +3929,17 @@ int TimelineDock::gasTrackFor(int trackIndex, int position, const QString &xmlOr
     auto &tracks = m_model.trackList();
     if (trackIndex < 0 || trackIndex >= tracks.size())
         return trackIndex;
-    if (audio) {
-        if (tracks[trackIndex].type == AudioTrackType)
-            return trackIndex;
-        for (int i = 0; i < tracks.size(); ++i) {
-            if (tracks[i].type == AudioTrackType)
-                return i;
-        }
+    const int target = gasDropPreview(trackIndex, position, m_gasDropDuration, audio);
+    m_gasDropDuration = 0;
+    if (target == -2) {
         addAudioTrack();
         return m_model.trackList().size() - 1;
     }
-    if (tracks[trackIndex].type == AudioTrackType)
-        trackIndex = 0;
-    const int clip = m_model.clipIndex(trackIndex, position);
-    auto info = m_model.getClipInfo(trackIndex, clip);
-    if (info && info->producer && !info->producer->is_blank() && position >= info->start
-        && position < info->start + info->frame_count) {
+    if (target == -1) {
         addVideoTrack();
         return 0;
     }
-    return trackIndex;
+    return target;
 }
 
 void TimelineDock::handleDrop(int trackIndex, int position, QString xmlOrUrls)

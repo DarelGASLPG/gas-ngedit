@@ -75,6 +75,7 @@ void MainWindow::gasInsertText(const QList<QPair<QByteArray, QString>> &values, 
         m_timelineDock->addVideoTrack();
     const int track = m_timelineDock->addTrackIfNeeded(VideoTrackType);
     m_timelineDock->overwrite(track, -1, MLT.XML(&producer), false);
+    m_timelineDock->selectClipUnderPlayhead();
     showStatusMessage(T("Text added"));
 }
 
@@ -172,6 +173,204 @@ private:
     double m_t = 1.0;
     bool m_hover = false;
 };
+
+
+// ---- Pratinjau kartu efek/filter: gambar contoh + efek sederhana (sapuan saat disorot, seperti CapCut).
+static QHash<QString, QString> &gasCardIds()
+{
+    static QHash<QString, QString> ids;
+    return ids;
+}
+
+static QImage gasSampleImage()
+{
+    static QImage image;
+    if (!image.isNull())
+        return image;
+    image = QImage(100, 60, QImage::Format_RGB32);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    QLinearGradient sky(0, 0, 0, 60);
+    sky.setColorAt(0, QColor("#4f86c6"));
+    sky.setColorAt(0.65, QColor("#f4c58a"));
+    sky.setColorAt(1, QColor("#f7e1b5"));
+    p.fillRect(image.rect(), sky);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor("#fff3c4"));
+    p.drawEllipse(QPointF(72, 22), 9, 9);
+    p.setBrush(QColor("#3f7d57"));
+    p.drawEllipse(QPointF(25, 66), 48, 30);
+    p.setBrush(QColor("#2b5a40"));
+    p.drawEllipse(QPointF(80, 70), 44, 28);
+    p.setBrush(QColor("#c0392b"));
+    p.drawRect(QRectF(40, 38, 14, 10));
+    p.setBrush(QColor("#7a2a20"));
+    p.drawPolygon(QPolygonF({QPointF(38, 38), QPointF(47, 30), QPointF(56, 38)}));
+    return image;
+}
+
+static inline int gasClamp(int v)
+{
+    return qBound(0, v, 255);
+}
+
+template<typename F>
+static QImage gasMapPixels(const QImage &src, F fn)
+{
+    QImage out = src.convertToFormat(QImage::Format_RGB32);
+    for (int y = 0; y < out.height(); ++y) {
+        auto line = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < out.width(); ++x) {
+            int r = qRed(line[x]), g = qGreen(line[x]), b = qBlue(line[x]);
+            fn(x, y, r, g, b);
+            line[x] = qRgb(gasClamp(r), gasClamp(g), gasClamp(b));
+        }
+    }
+    return out;
+}
+
+static QImage gasBlurred(const QImage &src, int divisor)
+{
+    return src.scaled(src.width() / divisor, src.height() / divisor, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+        .scaled(src.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+static QImage gasApplyEffect(const QString &id, const QImage &src, bool *known)
+{
+    *known = true;
+    const int w = src.width(), h = src.height();
+    auto vignette = [&](int x, int y) {
+        const double dx = (x - w / 2.0) / (w / 2.0), dy = (y - h / 2.0) / (h / 2.0);
+        return qBound(0.25, 1.15 - 0.55 * (dx * dx + dy * dy), 1.0);
+    };
+    if (id == "Black and white")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { r = g = b = qGray(r, g, b); });
+    if (id == "Sepia")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) {
+            const int nr = r * 0.393 + g * 0.769 + b * 0.189, ng = r * 0.349 + g * 0.686 + b * 0.168,
+                      nb = r * 0.272 + g * 0.534 + b * 0.131;
+            r = nr; g = ng; b = nb;
+        });
+    if (id == "Bright" || id == "Brighter")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { r *= 1.25; g *= 1.25; b *= 1.25; });
+    if (id == "Dark" || id == "Darker")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { r *= 0.7; g *= 0.7; b *= 0.7; });
+    if (id == "Warm")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { r = r * 1.12 + 8; b = b * 0.85; });
+    if (id == "Cool")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { b = b * 1.15 + 8; r = r * 0.85; });
+    if (id == "Faded")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) {
+            const int gray = qGray(r, g, b);
+            r = (r * 7 + gray * 3) / 10 * 0.8 + 38; g = (g * 7 + gray * 3) / 10 * 0.8 + 38; b = (b * 7 + gray * 3) / 10 * 0.8 + 38;
+        });
+    if (id == "Contrast +")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) {
+            r = (r - 128) * 1.4 + 128; g = (g - 128) * 1.4 + 128; b = (b - 128) * 1.4 + 128;
+        });
+    if (id == "Blur")
+        return gasBlurred(src, 6);
+    if (id == "Mirror")
+        return gasMapPixels(src, [&src, w](int x, int y, int &r, int &g, int &b) {
+            if (x >= w / 2) {
+                const QRgb c = src.pixel(w - 1 - x, y);
+                r = qRed(c); g = qGreen(c); b = qBlue(c);
+            }
+        });
+    if (id == "Invert colors")
+        return gasMapPixels(src, [](int, int, int &r, int &g, int &b) { r = 255 - r; g = 255 - g; b = 255 - b; });
+    if (id == "Charcoal")
+        return gasMapPixels(src, [&src, w](int x, int y, int &r, int &g, int &b) {
+            const int a = qGray(src.pixel(x, y));
+            const int c = qGray(src.pixel(qMin(x + 1, w - 1), qMin(y + 1, src.height() - 1)));
+            const int v = 255 - qMin(255, qAbs(a - c) * 7);
+            r = g = b = v;
+        });
+    if (id == "Vignette")
+        return gasMapPixels(src, [&](int x, int y, int &r, int &g, int &b) {
+            const double k = vignette(x, y);
+            r *= k; g *= k; b *= k;
+        });
+    if (id == "Glow") {
+        const QImage blur = gasBlurred(src, 5);
+        return gasMapPixels(src, [&blur](int x, int y, int &r, int &g, int &b) {
+            const QRgb c = blur.pixel(x, y);
+            r += qRed(c) * 0.55; g += qGreen(c) * 0.55; b += qBlue(c) * 0.55;
+        });
+    }
+    if (id == "Sharpen") {
+        const QImage blur = gasBlurred(src, 3);
+        return gasMapPixels(src, [&blur](int x, int y, int &r, int &g, int &b) {
+            const QRgb c = blur.pixel(x, y);
+            r += (r - qRed(c)) * 2; g += (g - qGreen(c)) * 2; b += (b - qBlue(c)) * 2;
+        });
+    }
+    if (id == "Pixelate")
+        return src.scaled(w / 9, h / 9, Qt::IgnoreAspectRatio, Qt::FastTransformation)
+            .scaled(src.size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    if (id == "Old film" || id == "Grain") {
+        quint32 seed = 12345;
+        const bool film = id == "Old film";
+        return gasMapPixels(src, [&](int x, int y, int &r, int &g, int &b) {
+            seed = seed * 1664525u + 1013904223u;
+            const int noise = int((seed >> 24) % 61) - 30;
+            if (film) {
+                const double k = vignette(x, y);
+                const int nr = (r * 0.393 + g * 0.769 + b * 0.189) * k, ng = (r * 0.349 + g * 0.686 + b * 0.168) * k,
+                          nb = (r * 0.272 + g * 0.534 + b * 0.131) * k;
+                r = nr; g = ng; b = nb;
+            }
+            r += noise; g += noise; b += noise;
+        });
+    }
+    *known = false;
+    return src;
+}
+
+static QString gasGlyphFor(const QString &id)
+{
+    static const QHash<QString, QString> glyphs = {
+        {"Audio fade in", "\xe2\x97\xa2"}, {"Cut silence", "\xe2\x9c\x82"}, {"Detect beats", "\xe2\x99\xab"},
+        {"Reverb", "\xe2\x97\x8e"}, {"Noise reduction", "\xe2\x89\x8b"}, {"Normalize", "\xe2\x96\x81\xe2\x96\x83\xe2\x96\x85"},
+        {"Voiceover", "\xe2\x97\x89"}, {"Speed curve", "\xe2\x88\xbf"}};
+    return QString::fromUtf8(glyphs.value(id).toUtf8());
+}
+
+// Kuas pratinjau untuk kartu bernama id: efek visual disapu dari kiri ke kanan; selain itu glif di atas gradasi.
+static std::function<void(QPainter &, const QRect &, double)> gasCardPainter(const QString &id)
+{
+    bool known = false;
+    QImage after = gasApplyEffect(id, gasSampleImage(), &known);
+    if (known) {
+        const QImage before = gasSampleImage();
+        return [before, after](QPainter &p, const QRect &box, double t) {
+            p.drawImage(box, before);
+            const int cut = int(box.width() * qBound(0.0, t, 1.0));
+            p.save();
+            p.setClipRect(QRect(box.left(), box.top(), cut, box.height()));
+            p.drawImage(box, after);
+            p.restore();
+            if (t < 1.0) {
+                p.setPen(QPen(QColor(255, 255, 255, 200), 2));
+                p.drawLine(box.left() + cut, box.top(), box.left() + cut, box.bottom());
+            }
+        };
+    }
+    const QString glyph = gasGlyphFor(id);
+    return [glyph, id](QPainter &p, const QRect &box, double t) {
+        QLinearGradient bg(box.topLeft(), box.bottomRight());
+        bg.setColorAt(0, QColor("#4a4458"));
+        bg.setColorAt(1, QColor("#2a2335"));
+        p.fillRect(box, bg);
+        QFont f = p.font();
+        const bool emoji = glyph.isEmpty() && id.size() <= 4;
+        f.setPixelSize(emoji ? 34 : 26);
+        p.setFont(f);
+        p.setPen(QColor("#d6b8ff"));
+        const QString text = !glyph.isEmpty() ? glyph : (id.size() <= 4 ? id : id.left(1).toUpper());
+        p.drawText(box.translated(0, int(-3 * t)), Qt::AlignCenter, text);
+    };
+}
 
 // Gaya teks di timeline: pratinjau "Aa" dan properti filter teks (qtext).
 struct GasTextStyle
@@ -688,7 +887,7 @@ void MainWindow::setupGasPanels()
     auto page = [tabs](const QString &title) {
         auto list = new QListWidget(tabs);
         list->setViewMode(QListView::IconMode);
-        list->setGridSize(QSize(100, 72));
+        list->setGridSize(QSize(122, 108));
         list->setResizeMode(QListView::Adjust);
         list->setMovement(QListView::Static);
         list->setWordWrap(true);
@@ -718,23 +917,23 @@ void MainWindow::setupGasPanels()
         gasCommands.append({key, section, label, wrapped});
         return std::make_pair(key, wrapped);
     };
-    auto card = [tabs, registerCommand, showFavoriteMenu](QListWidget *list, const QString &text,
+    auto card = [tabs, registerCommand, showFavoriteMenu](QListWidget *list, const QString &text, const QString &id,
                                                           std::function<void()> run) {
         const QString section = tabs->tabText(tabs->indexOf(list)).mid(2);
         const auto registered = registerCommand(section, text, run);
-        auto button = new QPushButton(text);
-        button->setStyleSheet("QPushButton { margin: 4px; padding: 4px; }");
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(button, &QPushButton::clicked, button, registered.second);
+        auto previewCard = new GasPreviewCard(text, list);
+        previewCard->paintFn = gasCardPainter(id.isEmpty() ? text : id);
+        previewCard->onClick = registered.second;
         const QString key = registered.first;
-        QObject::connect(button, &QWidget::customContextMenuRequested, button,
-                         [button, key, showFavoriteMenu](const QPoint &pos) {
-                             showFavoriteMenu(key, button->mapToGlobal(pos));
-                         });
+        previewCard->onContext = [key, showFavoriteMenu](const QPoint &pos) { showFavoriteMenu(key, pos); };
+        gasCardIds().insert(key, id.isEmpty() ? text : id);
         auto item = new QListWidgetItem(list);
-        item->setSizeHint(QSize(100, 72));
-        list->setItemWidget(item, button);
-        return button;
+        item->setSizeHint(QSize(118, 104));
+        list->setItemWidget(item, previewCard);
+        return previewCard;
+    };
+    auto cardNoId = [card](QListWidget *list, const QString &text, std::function<void()> run) {
+        return card(list, text, QString(), run);
     };
 
     // Media library: thumbnails, remembered between sessions, double-click to add to the timeline.
@@ -1011,15 +1210,15 @@ void MainWindow::setupGasPanels()
     });
 
     auto audio = page("♪ Audio");
-    card(audio, T("Audio fade in"), [this]() {
+    card(audio, T("Audio fade in"), "Audio fade in", [this]() {
         gasFilter("gasAudioIn", "volume", {{"level", "00:00:00.000=-60;00:00:01.000=0"}});
     });
-    card(audio, T("Cut silence"), [this]() { cutSilenceInSelection(); });
-    card(audio, T("Detect beats"), [this]() { detectBeatsInSelection(); });
-    card(audio, T("Reverb"), [this]() { gasFilter("gasReverb", "ladspa.1216", {}); });
-    card(audio, T("Noise reduction"), [this]() { gasFilter("gasDenoise", "rnnoise", {}); });
-    card(audio, T("Normalize"), [this]() { gasFilter("gasNormalize", "dynamic_loudness", {}); });
-    card(audio, T("Voiceover"), [this]() {
+    card(audio, T("Cut silence"), "Cut silence", [this]() { cutSilenceInSelection(); });
+    card(audio, T("Detect beats"), "Detect beats", [this]() { detectBeatsInSelection(); });
+    card(audio, T("Reverb"), "Reverb", [this]() { gasFilter("gasReverb", "ladspa.1216", {}); });
+    card(audio, T("Noise reduction"), "Noise reduction", [this]() { gasFilter("gasDenoise", "rnnoise", {}); });
+    card(audio, T("Normalize"), "Normalize", [this]() { gasFilter("gasNormalize", "dynamic_loudness", {}); });
+    card(audio, T("Voiceover"), "Voiceover", [this]() {
         if (auto record = Actions["timelineRecordAudioAction"])
             record->trigger();
     });
@@ -1056,11 +1255,8 @@ void MainWindow::setupGasPanels()
         previewCard->paintFn = [&style](QPainter &p, const QRect &box, double t) { gasPaintSample(p, box, style, t); };
         const auto registered = registerCommand("Text", QCoreApplication::translate("Gas", style.name),
                                                 [this, &style]() {
-            bool ok = false;
-            const QString name = QCoreApplication::translate("Gas", style.name);
-            const auto value = QInputDialog::getText(this, name, T("Text"), QLineEdit::Normal, name, &ok);
-            if (!ok)
-                return;
+            // Seperti CapCut: langsung masuk ke timeline dengan teks bawaan; ubah teksnya di panel Detail.
+            const QString value = T("Default text");
             gasInsertText({{"argument", value},
                        {"geometry", style.geometry},
                        {"size", QString::number(style.size)},
@@ -1192,25 +1388,25 @@ void MainWindow::setupGasPanels()
     auto stickers = page("☺ Stickers");
     for (const auto &emoji : {"😀", "😂", "😍", "🔥", "❤️", "⭐", "👍", "🎉", "💀", "❓"}) {
         const QString e = QString::fromUtf8(emoji);
-        card(stickers, e, [addText, rect, e]() { addText(e, rect(5, 30), 220); });
+        cardNoId(stickers, e, [addText, rect, e]() { addText(e, rect(5, 30), 220); });
     }
 
     auto effects = page("✦ Effects");
-    card(effects, T("Blur"), [this]() { gasFilter("gasBlur", "box_blur", {{"hradius", "8"}, {"vradius", "8"}}); });
-    card(effects, T("Mirror"), [this]() { gasFilter("gasMirror", "mirror", {{"mirror", "flip"}}); });
-    card(effects, T("Invert colors"), [this]() { gasFilter("gasInvert", "invert", {}); });
-    card(effects, T("Charcoal"), [this]() { gasFilter("gasCharcoal", "charcoal", {}); });
-    card(effects, T("Vignette"), [this]() {
+    card(effects, T("Blur"), "Blur", [this]() { gasFilter("gasBlur", "box_blur", {{"hradius", "8"}, {"vradius", "8"}}); });
+    card(effects, T("Mirror"), "Mirror", [this]() { gasFilter("gasMirror", "mirror", {{"mirror", "flip"}}); });
+    card(effects, T("Invert colors"), "Invert colors", [this]() { gasFilter("gasInvert", "invert", {}); });
+    card(effects, T("Charcoal"), "Charcoal", [this]() { gasFilter("gasCharcoal", "charcoal", {}); });
+    card(effects, T("Vignette"), "Vignette", [this]() {
         gasFilter("gasVignette", "vignette", {{"radius", "0.5"}, {"smooth", "0.8"}, {"opacity", "0"}});
     });
-    card(effects, T("Glow"), [this]() { gasFilter("gasGlow", "frei0r.glow", {{"0", "0.5"}}); });
-    card(effects, T("Sharpen"), [this]() { gasFilter("gasSharpen", "frei0r.sharpness", {{"0", "0.5"}, {"1", "0.5"}}); });
-    card(effects, T("Pixelate"), [this]() { gasFilter("gasPixelate", "frei0r.pixeliz0r", {{"0", "0.04"}, {"1", "0.04"}}); });
-    card(effects, T("Old film"), [this]() { gasFilter("gasOldFilm", "oldfilm", {}); });
-    card(effects, T("Grain"), [this]() { gasFilter("gasGrain", "grain", {{"noise", "40"}}); });
+    card(effects, T("Glow"), "Glow", [this]() { gasFilter("gasGlow", "frei0r.glow", {{"0", "0.5"}}); });
+    card(effects, T("Sharpen"), "Sharpen", [this]() { gasFilter("gasSharpen", "frei0r.sharpness", {{"0", "0.5"}, {"1", "0.5"}}); });
+    card(effects, T("Pixelate"), "Pixelate", [this]() { gasFilter("gasPixelate", "frei0r.pixeliz0r", {{"0", "0.04"}, {"1", "0.04"}}); });
+    card(effects, T("Old film"), "Old film", [this]() { gasFilter("gasOldFilm", "oldfilm", {}); });
+    card(effects, T("Grain"), "Grain", [this]() { gasFilter("gasGrain", "grain", {{"noise", "40"}}); });
 
     // Kurva kecepatan: filter Time Remap resmi (kecepatan berubah di sepanjang klip lewat keyframe).
-    card(effects, T("Speed curve"), [this]() {
+    card(effects, T("Speed curve"), "Speed curve", [this]() {
         if (m_timelineDock->selection().isEmpty())
             m_timelineDock->selectClipUnderPlayhead();
         if (m_timelineDock->selection().isEmpty()) {
@@ -1262,37 +1458,31 @@ void MainWindow::setupGasPanels()
             item->setSizeHint(QSize(118, 104));
             transitions->setItemWidget(item, previewCard);
         }
-        auto note = new QLabel(T("Select a clip that touches the one before it, then click a transition."), transitions);
-        note->setWordWrap(true);
-        note->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-        note->setStyleSheet("color:#8e8e98;font-size:10px;padding:4px;");
-        auto noteItem = new QListWidgetItem(transitions);
-        noteItem->setSizeHint(QSize(118, 104));
-        transitions->setItemWidget(noteItem, note);
+        transitions->setToolTip(T("Select a clip that touches the one before it, then click a transition."));
     }
-    card(transitions, T("Fade in"), [this]() {
+    card(transitions, T("Fade in"), "Fade in", [this]() {
         gasFilter("gasFadeIn", "brightness", {{"level", "00:00:00.000=0;00:00:01.000=1"}});
     });
 
     auto looks = page("◑ Filters");
-    card(looks, T("Black and white"), [this]() { gasFilter("gasGrey", "greyscale", {}); });
-    card(looks, T("Sepia"), [this]() { gasFilter("gasSepia", "sepia", {}); });
-    card(looks, T("Bright"), [this]() { gasFilter("gasLight", "brightness", {{"level", "1.25"}}); });
-    card(looks, T("Dark"), [this]() { gasFilter("gasLight", "brightness", {{"level", "0.75"}}); });
+    card(looks, T("Black and white"), "Black and white", [this]() { gasFilter("gasGrey", "greyscale", {}); });
+    card(looks, T("Sepia"), "Sepia", [this]() { gasFilter("gasSepia", "sepia", {}); });
+    card(looks, T("Bright"), "Bright", [this]() { gasFilter("gasLight", "brightness", {{"level", "1.25"}}); });
+    card(looks, T("Dark"), "Dark", [this]() { gasFilter("gasLight", "brightness", {{"level", "0.75"}}); });
 
     auto adjust = page("☼ Adjust");
-    card(adjust, T("Brighter"), [this]() { gasFilter("gasLight", "brightness", {{"level", "1.2"}}); });
-    card(adjust, T("Darker"), [this]() { gasFilter("gasLight", "brightness", {{"level", "0.8"}}); });
-    card(adjust, T("Warm"), [this]() {
+    card(adjust, T("Brighter"), "Brighter", [this]() { gasFilter("gasLight", "brightness", {{"level", "1.2"}}); });
+    card(adjust, T("Darker"), "Darker", [this]() { gasFilter("gasLight", "brightness", {{"level", "0.8"}}); });
+    card(adjust, T("Warm"), "Warm", [this]() {
         gasFilter("gasTone", "lift_gamma_gain", {{"gain_r", "1.1"}, {"gain_g", "1.0"}, {"gain_b", "0.9"}});
     });
-    card(adjust, T("Cool"), [this]() {
+    card(adjust, T("Cool"), "Cool", [this]() {
         gasFilter("gasTone", "lift_gamma_gain", {{"gain_r", "0.9"}, {"gain_g", "1.0"}, {"gain_b", "1.1"}});
     });
-    card(adjust, T("Faded"), [this]() {
+    card(adjust, T("Faded"), "Faded", [this]() {
         gasFilter("gasTone", "lift_gamma_gain", {{"lift_r", "0.07"}, {"lift_g", "0.07"}, {"lift_b", "0.07"}});
     });
-    card(adjust, T("Contrast +"), [this]() {
+    card(adjust, T("Contrast +"), "Contrast +", [this]() {
         gasFilter("gasTone", "lift_gamma_gain", {{"lift_r", "-0.04"}, {"lift_g", "-0.04"}, {"lift_b", "-0.04"},
                                                  {"gain_r", "1.18"}, {"gain_g", "1.18"}, {"gain_b", "1.18"}});
     });
@@ -1311,18 +1501,15 @@ void MainWindow::setupGasPanels()
                 if (command.key != key)
                     continue;
                 const bool star = favorites.contains(key);
-                auto button = new QPushButton((star ? QString::fromUtf8("\xe2\x98\x85 ") : QString()) + command.label);
-                button->setToolTip(QCoreApplication::translate("Gas", command.section.toUtf8().constData()));
-                button->setStyleSheet("QPushButton { margin: 4px; padding: 4px; }");
-                button->setContextMenuPolicy(Qt::CustomContextMenu);
-                QObject::connect(button, &QPushButton::clicked, button, command.run);
-                QObject::connect(button, &QWidget::customContextMenuRequested, button,
-                                 [button, key, showFavoriteMenu](const QPoint &pos) {
-                                     showFavoriteMenu(key, button->mapToGlobal(pos));
-                                 });
+                auto previewCard = new GasPreviewCard((star ? QString::fromUtf8("\xe2\x98\x85 ") : QString()) + command.label,
+                                                      favoritesPage);
+                previewCard->setToolTip(QCoreApplication::translate("Gas", command.section.toUtf8().constData()));
+                previewCard->paintFn = gasCardPainter(gasCardIds().value(key, command.label));
+                previewCard->onClick = command.run;
+                previewCard->onContext = [key, showFavoriteMenu](const QPoint &pos) { showFavoriteMenu(key, pos); };
                 auto item = new QListWidgetItem(favoritesPage);
-                item->setSizeHint(QSize(100, 72));
-                favoritesPage->setItemWidget(item, button);
+                item->setSizeHint(QSize(118, 104));
+                favoritesPage->setItemWidget(item, previewCard);
                 break;
             }
         }

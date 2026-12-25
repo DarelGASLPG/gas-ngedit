@@ -321,24 +321,14 @@ Rectangle {
         }
     }
 
-    // GAS NGEDIT: petunjuk saat klip ditarik ke atas track teratas (lepas = buat track baru).
-    Rectangle {
-        id: newTrackHint
-        readonly property bool armed: mouseArea.pressed && trackIndex === 0 && mouseArea.mouseY < -Math.max(20, clipRoot.height * 0.3)
-        visible: armed
-        z: 50
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 8, hintLabel.implicitWidth + 20)
-        height: 24
-        radius: 12
-        color: "#9966cc"
-        Text {
-            id: hintLabel
-            anchors.centerIn: parent
-            text: qsTr("+ New track")
-            color: "white"
-            font.pixelSize: 12
-            elide: Text.ElideRight
+    // GAS NGEDIT: saat klip ditarik ke atas track teratas, bayangan track baru tampil di timeline.
+    readonly property bool newTrackArmed: mouseArea.pressed && trackIndex === 0 && mouseArea.mouseY < -Math.max(20, clipRoot.height * 0.3)
+    onNewTrackArmedChanged: {
+        if (!newTrackArmed) {
+            timeline.gasSetGhost(false, 0, 0);
+        } else {
+            const p = clipRoot.mapToItem(null, 0, 0);
+            timeline.gasSetGhost(true, p.x, clipRoot.width);
         }
     }
 
@@ -1096,6 +1086,10 @@ Rectangle {
                 clipRoot.trimmedOut(clipRoot);
             }
             onPositionChanged: mouse => {
+            if (clipRoot.newTrackArmed) {
+                const gp = clipRoot.mapToItem(null, 0, 0);
+                timeline.gasSetGhost(true, gp.x, clipRoot.width);
+            }
                 if (clipRoot.updateSkim(trimOutMouseArea, mouse))
                     return;
                 clipRoot.clearSkim();

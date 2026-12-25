@@ -18,6 +18,9 @@ class QListWidget;
 class QPushButton;
 class QSlider;
 class QTabWidget;
+class QPlainTextEdit;
+class QFontComboBox;
+class QSpinBox;
 class QTimer;
 class QToolButton;
 
@@ -121,6 +124,19 @@ private:
     // Audio
     void commitVolume(const QString &text, int mergeId);
     void refreshAudio();
+
+    // Teks (klip teks dynamictext)
+    void buildTextTab(QWidget *page);
+    void refreshText();
+    void commitText(const QString &name, const QString &value, int mergeId);
+    QPlainTextEdit *m_textEdit = nullptr;
+    QFontComboBox *m_textFont = nullptr;
+    QSpinBox *m_textSize = nullptr, *m_textOutline = nullptr;
+    QCheckBox *m_textBold = nullptr, *m_textBgOn = nullptr;
+    QPushButton *m_textFg = nullptr, *m_textOl = nullptr, *m_textBg = nullptr;
+    QToolButton *m_textAlign[3] = {};
+    int m_textTab = -1;
+    bool m_isText = false;
 
     QTabWidget *m_tabs;
     ClipRef m_clip;

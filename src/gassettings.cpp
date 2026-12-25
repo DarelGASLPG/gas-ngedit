@@ -1208,7 +1208,9 @@ StartScreen::StartScreen(QWidget *parent)
                                        "QListWidget::item:selected { background:#2d2540; }"));
     for (const auto &path : Settings.recent()) {
         QFileInfo info(path);
-        if (!info.exists())
+        // Daftar "terbaru" bawaan juga berisi file media yang pernah dibuka; layar awal hanya menampilkan proyek.
+        const QString ext = info.suffix().toLower();
+        if (!info.exists() || (ext != QLatin1String("mlt") && ext != QLatin1String("xml")))
             continue;
         auto item = new QListWidgetItem(QStringLiteral("%1\n%2")
                                             .arg(info.completeBaseName(),
@@ -1220,8 +1222,21 @@ StartScreen::StartScreen(QWidget *parent)
         item->setSizeHint(QSize(224, 168));
         QPixmap thumb(projectThumbnailPath(path));
         if (thumb.isNull()) {
+            // Proyek tanpa thumbnail: kartu gradasi dengan inisial nama proyek.
             thumb = QPixmap(208, 117);
-            thumb.fill(QColor("#2a2a30"));
+            QPainter painter(&thumb);
+            painter.setRenderHint(QPainter::Antialiasing);
+            QLinearGradient gradient(0, 0, 208, 117);
+            gradient.setColorAt(0, QColor("#2a2a30"));
+            gradient.setColorAt(1, QColor("#3a2d52"));
+            painter.fillRect(thumb.rect(), gradient);
+            QFont font = painter.font();
+            font.setPixelSize(44);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.setPen(QColor(255, 255, 255, 70));
+            painter.drawText(thumb.rect(), Qt::AlignCenter,
+                             info.completeBaseName().left(1).toUpper());
         }
         item->setIcon(QIcon(thumb));
     }

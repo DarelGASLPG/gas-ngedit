@@ -59,6 +59,11 @@ public:
 
     MultitrackModel *model() { return &m_model; }
     int gasTrackFor(int trackIndex, int position, const QString &xmlOrUrls);
+    // Tujuan drop (untuk bayangan): >=0 track yang ada, -1 = track video baru di atas, -2 = track audio baru.
+    Q_INVOKABLE int gasDropPreview(int trackIndex, int position, int duration, bool audio) const;
+    Q_INVOKABLE void gasSetDropDuration(int frames) { m_gasDropDuration = frames; }
+    Q_INVOKABLE void gasSetGhost(bool on, int x, int width) { emit gasGhostChanged(on, x, width); }
+    int m_gasDropDuration = 0;
     MarkersModel *gasMarkers() { return &m_markersModel; }
     MarkersModel *markersModel() { return &m_markersModel; }
     SubtitlesModel *subtitlesModel() { return &m_subtitlesModel; }
@@ -116,6 +121,7 @@ public:
                               bool rippleMarkers);
 
 signals:
+    void gasGhostChanged(bool on, int x, int width);
     void currentTrackChanged();
     void selectionChanged();
     void seeked(int position);

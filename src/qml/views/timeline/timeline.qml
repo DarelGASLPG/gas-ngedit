@@ -255,7 +255,7 @@ Rectangle {
         onExited: Logic.dropped()
         onPositionChanged: drag => {
             if (drag.formats.indexOf('application/vnd.mlt+xml') >= 0 || drag.hasUrls)
-                Logic.dragging(drag, drag.hasUrls ? 0 : parseInt(drag.text));
+                Logic.dragging(drag, drag.hasUrls ? 0 : parseInt(drag.text), /\.(mp3|wav|m4a|aac|flac|ogg|opus|wma)\b/i.test(drag.hasUrls ? drag.urls.join(' ') : drag.getDataAsString('application/vnd.mlt+xml')));
         }
         onDropped: drop => {
             if (drop.formats.indexOf('application/vnd.mlt+xml') >= 0) {
@@ -873,21 +873,76 @@ Rectangle {
         }
     }
 
+    // Bayangan tempat media akan jatuh (dari pustaka, Explorer, atau klip yang ditarik ke track baru).
     Rectangle {
         id: dropTarget
 
-        height: multitrack.trackHeight
-        opacity: 0.5
-        visible: false
+        property bool newTrack: false
+        property bool atBottom: false
 
-        Text {
-            anchors.fill: parent
-            anchors.leftMargin: 100
-            text: settings.timelineRipple ? qsTr('Insert') : qsTr('Overwrite')
-            style: Text.Outline
-            styleColor: 'white'
-            font.pixelSize: Math.min(Math.max(parent.height * 0.8, 15), 30)
-            verticalAlignment: Text.AlignVCenter
+        height: multitrack.trackHeight
+        visible: false
+        z: 20
+        radius: 6
+        color: Qt.rgba(0.6, 0.4, 0.8, newTrack ? 0.22 : 0.38)
+        border.color: '#b388e6'
+        border.width: 2
+        Behavior on y {
+            NumberAnimation {
+                duration: application.gasAnimations() ? 70 : 0
+                easing.type: Easing.OutQuad
+            }
+        }
+        Behavior on height {
+            NumberAnimation {
+                duration: application.gasAnimations() ? 70 : 0
+            }
+        }
+
+        // Garis dan penanda track baru di tepi track tujuan.
+        Rectangle {
+            visible: dropTarget.newTrack
+            x: -dropTarget.x + root.headerWidth
+            width: root.width - root.headerWidth
+            height: 3
+            y: dropTarget.atBottom ? parent.height - 1 : -2
+            color: '#b388e6'
+        }
+        Rectangle {
+            visible: dropTarget.newTrack
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(parent.width - 6, newLabel.implicitWidth + 16)
+            height: 22
+            radius: 11
+            color: '#9966cc'
+            Text {
+                id: newLabel
+                anchors.centerIn: parent
+                text: qsTr('+ New track')
+                color: 'white'
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    // Bayangan saat klip di timeline ditarik ke atas track teratas (lepas = track baru).
+    Connections {
+        target: timeline
+        function onGasGhostChanged(on, x, width) {
+            if (!on) {
+                dropTarget.visible = false;
+                return;
+            }
+            const headerHeight = ruler.height + subtitleBar.height;
+            dropTarget.newTrack = true;
+            dropTarget.atBottom = false;
+            dropTarget.x = x;
+            dropTarget.width = Math.max(width, 24);
+            dropTarget.y = headerHeight;
+            dropTarget.height = multitrack.trackHeight;
+            dropTarget.visible = true;
         }
     }
 

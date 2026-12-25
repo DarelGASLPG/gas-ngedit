@@ -14,6 +14,10 @@
 #include <MltProducer.h>
 
 #include <QCheckBox>
+#include <QColorDialog>
+#include <QFontComboBox>
+#include <QPlainTextEdit>
+#include <QSpinBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -27,6 +31,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
 #include <QSlider>
@@ -44,6 +49,9 @@ namespace Gas {
 
 static const char *kTransformTag = "affineSizePosition";
 static const char *kVolumeTag = "gasVolume";
+static const char *kTextTag = "dynamicText";
+static const QStringList kTextNames = {"argument", "family", "size", "weight", "fgcolour", "olcolour",
+                                       "outline", "bgcolour", "halign", "geometry"};
 
 // ---------------------------------------------------------------- akses klip dan filter
 
@@ -529,11 +537,15 @@ Inspector::Inspector(QWidget *parent)
     auto color = new QWidget;
     auto animation = new QWidget;
     auto speed = new QWidget;
+    auto text = new QWidget;
+    m_textTab = m_tabs->addTab(text, T("Text"));
+    m_tabs->setTabVisible(m_textTab, false);
     m_tabs->addTab(video, T("Video"));
     m_tabs->addTab(color, T("Color"));
     m_tabs->addTab(audio, T("Audio"));
     m_tabs->addTab(speed, T("Speed"));
     m_tabs->addTab(animation, T("Animation"));
+    buildTextTab(text);
     buildVideoTab(video);
     buildAudioTab(audio);
     buildAnimationTab(animation);
@@ -588,6 +600,7 @@ void Inspector::reload()
     refreshValues();
     refreshAudio();
     refreshColor();
+    refreshText();
     updateCoach();
 }
 
@@ -914,7 +927,7 @@ void Inspector::showGuide()
 {
     m_coachStep = 0;
     QSettings().setValue("gas/keyframeGuideDone", false);
-    m_tabs->setCurrentIndex(0);
+    m_tabs->setCurrentIndex(m_textTab + 1);
     updateCoach();
 }
 
@@ -1072,6 +1085,200 @@ void Inspector::commitVolume(const QString &text, int mergeId)
     if (before == after)
         return;
     push(new FilterCommand(m_clip, kVolumeTag, "volume", before, after, text, mergeId));
+}
+
+
+// ---- Teks
+
+static QString argb(const QColor &c)
+{
+    return c.name(QColor::HexArgb);
+}
+
+static void paintColorButton(QPushButton *b, const QColor &c)
+{
+    b->setStyleSheet(QString("QPushButton { background:%1; border:1px solid #555; border-radius:6px; min-height:22px; }")
+                         .arg(c.name(QColor::HexRgb)));
+    b->setToolTip(c.name(QColor::HexArgb));
+}
+
+void Inspector::buildTextTab(QWidget *page)
+{
+    auto root = new QVBoxLayout(page);
+    root->setContentsMargins(12, 10, 12, 10);
+    root->setSpacing(8);
+    m_textEdit = new QPlainTextEdit(page);
+    m_textEdit->setPlaceholderText(T("Type your text"));
+    m_textEdit->setMaximumHeight(96);
+    root->addWidget(m_textEdit);
+    connect(m_textEdit, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!m_busy)
+            commitText("argument", m_textEdit->toPlainText(), 300);
+    });
+
+    auto grid = new QGridLayout;
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(6);
+    int row = 0;
+    auto label = [&](const QString &t) {
+        auto l = new QLabel(t, page);
+        grid->addWidget(l, row, 0);
+    };
+    label(T("Font"));
+    m_textFont = new QFontComboBox(page);
+    grid->addWidget(m_textFont, row++, 1, 1, 2);
+    connect(m_textFont, &QFontComboBox::currentFontChanged, this, [this](const QFont &f) {
+        if (!m_busy)
+            commitText("family", f.family(), 301);
+    });
+    label(T("Size"));
+    m_textSize = new QSpinBox(page);
+    // dynamictext menyesuaikan huruf dengan kotak teks, jadi ukuran = tinggi kotak (persen tinggi bingkai).
+    m_textSize->setRange(4, 90);
+    m_textSize->setSuffix("%");
+    grid->addWidget(m_textSize, row, 1);
+    m_textBold = new QCheckBox(T("Bold"), page);
+    grid->addWidget(m_textBold, row++, 2);
+    connect(m_textSize, &QSpinBox::valueChanged, this, [this](int v) {
+        if (m_busy || !m_clip.isValid())
+            return;
+        // geometry: "x%/y%:w%xh%:opacity". Ubah tinggi, pertahankan titik tengah vertikal.
+        const Props now = readFilter(m_clip, kTextTag, kTextNames);
+        static const QRegularExpression re("^\\s*([-\\d.]+)%/([-\\d.]+)%:([-\\d.]+)%x([-\\d.]+)%(:[-\\d.]+)?\\s*$");
+        const auto m = re.match(valueOf(now, "geometry"));
+        if (!m.hasMatch())
+            return;
+        const double y = m.captured(2).toDouble(), h = m.captured(4).toDouble();
+        const double newY = qBound(0.0, y + h / 2 - v / 2.0, 100.0 - v);
+        commitText("geometry",
+                   QString("%1%/%2%:%3%x%4%%5")
+                       .arg(m.captured(1))
+                       .arg(newY, 0, 'f', 1)
+                       .arg(m.captured(3))
+                       .arg(v)
+                       .arg(m.captured(5).isEmpty() ? ":100" : m.captured(5)),
+                   302);
+    });
+    connect(m_textBold, &QCheckBox::toggled, this, [this](bool on) {
+        if (!m_busy)
+            commitText("weight", on ? "700" : "400", -1);
+    });
+    label(T("Align"));
+    auto alignRow = new QHBoxLayout;
+    const char *aligns[3] = {"left", "center", "right"};
+    const char *glyph[3] = {"\xe2\x87\xa4", "\xe2\x89\xa1", "\xe2\x87\xa5"};
+    for (int i = 0; i < 3; ++i) {
+        m_textAlign[i] = new QToolButton(page);
+        m_textAlign[i]->setText(QString::fromUtf8(glyph[i]));
+        m_textAlign[i]->setCheckable(true);
+        m_textAlign[i]->setAutoExclusive(true);
+        alignRow->addWidget(m_textAlign[i]);
+        connect(m_textAlign[i], &QToolButton::clicked, this, [this, i, aligns]() {
+            if (!m_busy)
+                commitText("halign", aligns[i], -1);
+        });
+    }
+    alignRow->addStretch(1);
+    grid->addLayout(alignRow, row++, 1, 1, 2);
+
+    auto colorRow = [&](const QString &title, QPushButton *&button, const QString &prop, bool alpha) {
+        label(title);
+        button = new QPushButton(page);
+        grid->addWidget(button, row++, 1, 1, 2);
+        connect(button, &QPushButton::clicked, this, [this, button, prop, alpha, title]() {
+            QColor initial = QColor::fromString(button->toolTip());
+            QColor c = QColorDialog::getColor(initial,
+                                              this,
+                                              title,
+                                              alpha ? QColorDialog::ShowAlphaChannel : QColorDialog::ColorDialogOptions());
+            if (!c.isValid())
+                return;
+            paintColorButton(button, c);
+            commitText(prop, argb(c), -1);
+        });
+    };
+    colorRow(T("Color"), m_textFg, "fgcolour", true);
+    colorRow(T("Outline color"), m_textOl, "olcolour", true);
+    label(T("Outline width"));
+    m_textOutline = new QSpinBox(page);
+    m_textOutline->setRange(0, 30);
+    grid->addWidget(m_textOutline, row++, 1);
+    connect(m_textOutline, &QSpinBox::valueChanged, this, [this](int v) {
+        if (!m_busy)
+            commitText("outline", QString::number(v), 303);
+    });
+    colorRow(T("Background"), m_textBg, "bgcolour", true);
+    root->addLayout(grid);
+    auto note = new QLabel(T("Move, scale and animate the text in the Video tab."), page);
+    note->setWordWrap(true);
+    note->setStyleSheet("color:#8e8e98;");
+    root->addWidget(note);
+    root->addStretch(1);
+}
+
+void Inspector::refreshText()
+{
+    const Props props = m_clip.isValid() ? readFilter(m_clip, kTextTag, kTextNames) : Props();
+    const bool isText = !props.isEmpty();
+    m_tabs->setTabVisible(m_textTab, isText);
+    // Klip teks tidak punya suara dan kecepatan.
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        const QString title = m_tabs->tabText(i);
+        if (title == T("Audio") || title == T("Speed"))
+            m_tabs->setTabVisible(i, !isText);
+    }
+    if (isText && !m_isText)
+        m_tabs->setCurrentIndex(m_textTab);
+    else if (!isText && m_isText && m_tabs->currentIndex() == m_textTab)
+        m_tabs->setCurrentIndex(m_textTab + 1);
+    m_isText = isText;
+    if (!isText)
+        return;
+    auto val = [&](const char *n) { return valueOf(props, n); };
+    m_busy = true;
+    if (m_textEdit->toPlainText() != val("argument"))
+        m_textEdit->setPlainText(val("argument"));
+    m_textFont->setCurrentFont(QFont(val("family").isEmpty() ? "Segoe UI" : val("family")));
+    {
+        static const QRegularExpression re("x([-\\d.]+)%");
+        const auto m = re.match(val("geometry"));
+        m_textSize->setValue(m.hasMatch() ? int(std::lround(m.captured(1).toDouble())) : 18);
+    }
+    m_textBold->setChecked(val("weight").toInt() >= 600);
+    m_textOutline->setValue(val("outline").toInt());
+    const QString align = val("halign").isEmpty() ? "center" : val("halign");
+    m_textAlign[0]->setChecked(align == "left");
+    m_textAlign[1]->setChecked(align == "center");
+    m_textAlign[2]->setChecked(align == "right");
+    paintColorButton(m_textFg, QColor::fromString(val("fgcolour").isEmpty() ? "#ffffffff" : val("fgcolour")));
+    paintColorButton(m_textOl, QColor::fromString(val("olcolour").isEmpty() ? "#ff000000" : val("olcolour")));
+    paintColorButton(m_textBg, QColor::fromString(val("bgcolour").isEmpty() ? "#00000000" : val("bgcolour")));
+    m_busy = false;
+}
+
+void Inspector::commitText(const QString &name, const QString &value, int mergeId)
+{
+    if (!m_clip.isValid() || !m_isText)
+        return;
+    const Props before = readFilter(m_clip, kTextTag, kTextNames);
+    if (before.isEmpty())
+        return;
+    Props after = before;
+    for (auto &p : after)
+        if (p.first == name)
+            p.second = value;
+    if (before == after)
+        return;
+    push(new FilterCommand(m_clip, kTextTag, "dynamictext", before, after, T("Edit text"), mergeId));
+    if (name == "argument") {
+        // Nama klip di timeline mengikuti teksnya.
+        if (auto info = infoFor(m_clip)) {
+            const QByteArray caption = value.section('\n', 0, 0).left(40).toUtf8();
+            info->producer->set("shotcut:caption", caption.constData());
+            info->producer->set("shotcut:detail", caption.constData());
+        }
+        scheduleTimelineRefresh();
+    }
 }
 
 // ---- Animasi preset

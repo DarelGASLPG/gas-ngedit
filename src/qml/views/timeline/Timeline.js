@@ -44,32 +44,50 @@ function scrollIfNeeded(center, continuous) {
     }
 }
 
-function dragging(pos, duration) {
+function dragging(pos, duration, isAudio) {
     if (tracksRepeater.count > 0) {
         let headerHeight = ruler.height + subtitleBar.height
         let i = 0;
+        const frames = duration > 0 ? duration : 150
+        timeline.gasSetDropDuration(frames)
         dropTarget.x = pos.x
-        dropTarget.width = duration * multitrack.scaleFactor
-
+        dropTarget.width = Math.max(frames * multitrack.scaleFactor, 24)
+        dropTarget.newTrack = false
+        let hit = -1
         for (i = 0; i < tracksRepeater.count; i++) {
             let trackY = tracksRepeater.itemAt(i).y + headerHeight - tracksFlickable.contentY
             let trackH = tracksRepeater.itemAt(i).height
             if (pos.y >= trackY && pos.y < trackY + trackH) {
                 timeline.currentTrack = i
-                if (pos.x > headerWidth) {
-                    dropTarget.height = trackH
-                    dropTarget.y = trackY
-                    if (dropTarget.y < headerHeight) {
-                        dropTarget.height -= headerHeight - dropTarget.y
-                        dropTarget.y = headerHeight
-                    }
-                    dropTarget.visible = true
-                }
+                hit = i
                 break
             }
         }
-        if (i === tracksRepeater.count || pos.x <= headerWidth)
+        if (hit >= 0 && pos.x > headerWidth) {
+            // Bayangan menunjukkan track tujuan sebenarnya (bisa track baru bila bertabrakan).
+            const position = Math.round((pos.x + tracksFlickable.contentX - headerWidth) / multitrack.scaleFactor)
+            const target = timeline.gasDropPreview(hit, Math.max(position, 0), frames, isAudio === true)
+            let row = target
+            if (target === -1) {
+                row = 0
+                dropTarget.newTrack = true
+            } else if (target === -2) {
+                row = tracksRepeater.count - 1
+                dropTarget.newTrack = true
+            }
+            let trackY = tracksRepeater.itemAt(row).y + headerHeight - tracksFlickable.contentY
+            let trackH = tracksRepeater.itemAt(row).height
+            dropTarget.height = trackH
+            dropTarget.y = trackY
+            dropTarget.atBottom = target === -2
+            if (dropTarget.y < headerHeight) {
+                dropTarget.height -= headerHeight - dropTarget.y
+                dropTarget.y = headerHeight
+            }
+            dropTarget.visible = true
+        } else {
             dropTarget.visible = false
+        }
 
         // Scroll tracks if at edges.
         if (pos.x > headerWidth + tracksFlickable.width - 50) {
