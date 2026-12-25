@@ -1091,7 +1091,13 @@ void TimelineDock::setupActions()
     action->setShortcuts(liftShortcuts);
     action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     addAction(action);
-    connect(action, &QAction::triggered, Actions["timelineLiftAction"], &QAction::trigger);
+    connect(action, &QAction::triggered, this, [&]() {
+        if (!isMultitrackValid())
+            return;
+        show();
+        raise();
+        deleteSelection();
+    });
 
     action = new QAction(tr("Overwrite"), this);
     action->setShortcut(QKeySequence(Qt::Key_B));
@@ -1107,7 +1113,7 @@ void TimelineDock::setupActions()
     Actions.add("timelineOverwriteAction", action);
 
     action = new QAction(tr("Split At Playhead"), this);
-    action->setShortcut(QKeySequence(Qt::Key_S));
+    action->setShortcuts({QKeySequence(Qt::Key_S), QKeySequence(Qt::CTRL | Qt::Key_B)});
     icon = QIcon::fromTheme("slice", QIcon(":/icons/oxygen/32x32/actions/slice.png"));
     action->setIcon(icon);
     connect(action, &QAction::triggered, this, [&]() {
@@ -3256,6 +3262,32 @@ void TimelineDock::removeSelection(bool withCopy)
     }
     if (n > 1)
         MAIN.undoStack()->endMacro();
+}
+
+// GAS NGEDIT: seperti CapCut, menghapus klip di track utama (video paling bawah) menutup celahnya,
+// sedangkan klip di track lain (overlay, teks, audio) dihapus tanpa menggeser klip sesudahnya.
+void TimelineDock::deleteSelection()
+{
+    if (isTrackLocked(currentTrack())) {
+        emit warnTrackLocked(currentTrack());
+        return;
+    }
+    if (selection().isEmpty())
+        selectClipUnderPlayhead();
+    const QList<QPoint> sel = selection();
+    if (sel.isEmpty())
+        return;
+    bool allMain = true;
+    for (const auto &p : sel) {
+        if (!m_model.data(m_model.index(p.y(), 0), MultitrackModel::IsBottomVideoRole).toBool()) {
+            allMain = false;
+            break;
+        }
+    }
+    if (allMain)
+        removeSelection();
+    else
+        liftSelection();
 }
 
 /*!

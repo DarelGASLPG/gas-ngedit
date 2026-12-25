@@ -152,8 +152,9 @@ function onMouseWheel(wheel) {
             zoomByFactor(Math.pow(1.0012, wheel.angleDelta.y), tracksFlickable.contentX + wheel.x)
         }
         if (wheel.modifiers & Qt.ShiftModifier) {
-            n = (application.OS === 'macOS')? wheel.angleDelta.x : wheel.angleDelta.y
-            multitrack.trackHeight = Math.max(10, multitrack.trackHeight + n / 25)
+            // GAS NGEDIT: seperti CapCut, Shift + roda menggeser timeline ke samping.
+            n = Math.round((wheel.angleDelta.y || wheel.angleDelta.x) / 2)
+            tracksFlickable.contentX = clamp(tracksFlickable.contentX - n, 0, scrollMax().x)
         }
     } else {
         // Scroll

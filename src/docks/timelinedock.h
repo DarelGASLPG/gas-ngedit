@@ -170,6 +170,7 @@ public slots:
     bool split(int trackIndex, int clipIndex, int position);
     void removeSelection(bool withCopy = false);
     void liftSelection();
+    void deleteSelection();
     void incrementCurrentTrack(int by);
     void selectTrackHead(int trackIndex);
     void selectMultitrack();
